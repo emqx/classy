@@ -467,6 +467,7 @@ terminate(Reason, _S) ->
 -spec hello() -> bootstrap_info() | {error, _}.
 hello() ->
   maybe
+    ok ?= classy_table:is_ready(?tab, 0),
     {ok, Cluster} ?= the_cluster(),
     {ok, Site} ?= the_site(),
     {ok, MemData} ?= classy_membership:get_data(Cluster, Site, 0, 0),
@@ -477,6 +478,8 @@ hello() ->
   else
     undefined ->
       {error, not_in_cluster};
+    {error, {bad_table, _, _}} ->
+      {error, not_running};
     Err ->
       Err
   end.
