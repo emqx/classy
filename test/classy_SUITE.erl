@@ -1274,6 +1274,45 @@ t_100_autocluster(_) ->
      , fun events_on_all_sites/1
      ]).
 
+t_110_autocluster_disabled_by_remote_kick(_) ->
+  S1 = <<"s1">>,
+  S2 = <<"s2">>,
+  Sites = [S1, S2],
+  ?check_trace(
+     #{timetrap => ?timetrap},
+     begin
+       %% Prepare system:
+       N1 = create_start_site(S1, #{}),
+       N2 = create_start_site(S2, #{}),
+       %% Update the discovery strategy in the runtime:
+       Strategy = {static, #{seeds => [N1, N2]}},
+       [?ON(I,
+            application:set_env(classy, discovery_strategy, Strategy))
+        || I <- Sites],
+       ?block_until(#{?snk_kind := classy_member_join}),
+       ct:sleep(1000),
+       %% Verify that sites formed the cluster:
+       ?retry(100, 10,
+              begin
+                [?assertSameSet(
+                    [S1, S2],
+                    ?ON(I, classy:sites()),
+                    I)
+                 || I <- [S1, S2]]
+              end),
+       %% Kick S1 kicks S2:
+       ok = ?ON(S1, classy:kick_site(S2, kick)),
+       ?retry(100, 10,
+              begin
+                [?assertMatch([I], ?ON(I, classy:sites())) || I <- [S1, S2]]
+              end),
+       %% Autocluster on S2 is disabled:
+       ?assertNot(?ON(S2, classy_autocluster:is_active()))
+     end,
+     [ fun classy_ct:no_unexpected_events/1
+     , fun events_on_all_sites/1
+     ]).
+
 %% This testcase verifies that n_restarts counter increments every
 %% time when the site is started. It also verifies ID generation
 %% functions that depend on that counter.

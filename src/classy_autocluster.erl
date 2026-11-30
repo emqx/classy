@@ -5,6 +5,9 @@
 -module(classy_autocluster).
 -moduledoc """
 A server responsible for automatic peer discovery.
+
+NOTE: autocluster gets automatically disabled
+when the site gets kicked remotely.
 """.
 
 -behavior(gen_server).
@@ -15,6 +18,7 @@ A server responsible for automatic peer discovery.
         , disable/0
         , app_name/0
         , candidates/0
+        , is_active/0
         ]).
 
 %% behavior callbacks:
@@ -32,6 +36,7 @@ A server responsible for automatic peer discovery.
 %% Type declarations
 %%================================================================================
 
+-record(call_is_active, {}).
 -record(cast_enable, {enable :: boolean()}).
 -record(to_discover, {}).
 
@@ -73,6 +78,10 @@ candidates() ->
         discover(Mod, Options)
     end).
 
+-spec is_active() -> boolean().
+is_active() ->
+  gen_server:call(?SERVER, #call_is_active{}).
+
 %%================================================================================
 %% behavior callbacks
 %%================================================================================
@@ -88,6 +97,9 @@ init(_) ->
   {ok, wakeup(0, S)}.
 
 -doc false.
+handle_call(#call_is_active{}, _From, #s{t = T} = S) ->
+  Enabled = not (T =:= undefined),
+  {reply, Enabled, S};
 handle_call(Call, From, S) ->
   ?tp(warning, ?classy_unknown_event,
       #{ kind => call

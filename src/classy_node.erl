@@ -1179,6 +1179,8 @@ apply_deltas_with_effects(Deltas, S0 = #s{cluster = Cluster, site = Local}) ->
            , local   => Local
            , remote  => Origin
            }),
+      %% Disable auto-cluster to avoid immediately re-joining:
+      classy_autocluster:disable(),
       %% Abort the post-join hooks: the ongoing join has been
       %% invalidated by the kick:
       on_leave(S0, kicked);
