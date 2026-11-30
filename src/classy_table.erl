@@ -77,6 +77,7 @@ They must not contain any sort of heavy or long-running tasks.
 
 %% API:
 -export([ open/2
+        , is_ready/2
         , ensure_tab_vsn/2
         , stop/2
         , clear/1
@@ -243,6 +244,25 @@ open(Tab, Options) when is_atom(Tab), is_map(Options) ->
       gen_server:call(Pid, #call_ensure_open{tab = Tab}, ?call_timeout);
     Err = {error, _} ->
       Err
+  end.
+
+-doc """
+Return `ok` if the table exists and is ready to be used.
+""".
+-spec is_ready(tab(), timeout()) -> ok | {error, {bad_table, tab(), missing | timeout}}.
+is_ready(Tab, Timeout) ->
+  %% First check if the ets exists, before blocking anything.
+  %% Protection against typos:
+  case ets:whereis(Tab) of
+    undefined ->
+      {error, {bad_table, Tab, missing}};
+    _ ->
+      case optvar:read(?optvar(Tab), Timeout) of
+        {ok, _} ->
+          ok;
+        _ ->
+          {error, {bad_table, Tab, timeout}}
+      end
   end.
 
 -doc """
@@ -428,16 +448,12 @@ WARNING: this function can block the caller until the table is fully restored.
 """.
 -spec lookup(tab(), _Key) -> [_Val].
 lookup(Tab, Key) ->
-  case ets:whereis(Tab) of
-    undefined ->
-      %% Protection against typos and deadlocks. If this happens, the
-      %% user must fix application startup order.
-      error({badtable, Tab});
-    _ ->
-      %% Avoid reads while table is not fully restored:
-      optvar:read(?optvar(Tab)),
-      [V || #classy_kv{v = V} <- ets:lookup(Tab, Key)]
-  end.
+  case is_ready(Tab, infinity) of
+    ok ->
+      [V || #classy_kv{v = V} <- ets:lookup(Tab, Key)];
+    {error, Err} ->
+      error(Err)
+    end.
 
 -doc """
 Run @code{ets:select} on the table after making sure it's open and restored.
@@ -446,15 +462,11 @@ WARNING: this function can block the caller until the table is fully restored.
 """.
 -spec select(tab(), ets:match_spec()) -> list().
 select(Tab, MS) ->
-  case ets:whereis(Tab) of
-    undefined ->
-      %% Protection against typos and deadlocks. If this happens, the
-      %% user must fix application startup order.
-      error({badtable, Tab});
-    _ ->
-      %% Avoid reads while table is not fully restored:
-      optvar:read(?optvar(Tab)),
-      ets:select(Tab, MS)
+  case is_ready(Tab, infinity) of
+    ok ->
+      ets:select(Tab, MS);
+    {error, Err} ->
+      error(Err)
   end.
 
 -doc """
