@@ -14,6 +14,7 @@ Business code should not use it directly.
 
 %% API:
 -export([ known_clusters/1
+        , status/3
         , set_member/4
         , set_info/3
         , set_liveness/6
@@ -193,6 +194,22 @@ known_clusters(Site) ->
     end,
     #{},
     ?ptab).
+
+-doc """
+Return membership status of a site.
+@code{true} - active member,
+@code{false} - kicked,
+@code{undefined} unknown.
+""".
+-spec status(classy:cluster_id(), classy:site(), classy:site()) -> boolean() | undefined.
+status(Cluster, Local, Remote) ->
+  Key = #kl{c = Cluster, l = Local, k = #mem{s = Remote}},
+  case classy_table:lookup(?ptab, Key) of
+    [#vl{op = #op_set{val = Val}}] ->
+      Val;
+    [] ->
+      undefined
+  end.
 
 -doc """
 Low-level call that sets @code{Target}'s membership state to @code{true}.

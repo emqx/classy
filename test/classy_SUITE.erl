@@ -83,6 +83,10 @@ t_020_join(_) ->
        #{ site := S2
         , cluster := Cluster2
         } = ?ON(S2, classy_node:hello()),
+       %% Verify classy_membership:status:
+       ?assertMatch(undefined, ?ON(S1, classy_membership:status(Cluster1, S1, S2))),
+       ?assertMatch(undefined, ?ON(S2, classy_membership:status(Cluster2, S2, S1))),
+       %%
        RuntimeData = #{ nodes => [N1, N2]
                       , sites => [S1, S2]
                       , clusters => [Cluster1, Cluster2]
@@ -118,6 +122,10 @@ t_020_join(_) ->
        ?assertSameSet(
           [S1, S2],
           ?ON(S2, classy:sites())),
+       %% Verify classy_membership:status:
+       ?assertMatch(true, ?ON(S1, classy_membership:status(Cluster1, S1, S2))),
+       ?assertMatch(true, ?ON(S2, classy_membership:status(Cluster1, S2, S1))),
+       %%
        RuntimeData
      end,
      [ fun initialization_hooks/2
@@ -283,6 +291,12 @@ t_030_kick(_) ->
        ?assertEqual(
           [S1],
           ?ON(S1, classy:sites())),
+       %% Verify classy_membership:status kicked node should appear as false:
+       [?assertEqual(
+           J =/= S1,
+           ?ON(I, classy_membership:status(Cluster1, I, J)))
+        || I <- Sites, J <- Sites],
+       %%
        #{ nodes => [N1, N2, N3]
         , sites => Sites
         , clusters => [Cluster1]
@@ -1245,47 +1259,55 @@ t_100_autocluster(_) ->
        %% Prepare system:
        N1 = create_start_site(S1, #{}),
        N2 = create_start_site(S2, #{}),
-       %% Update the discovery strategy in the runtime:
+       #{cluster := Cluster1} = ?ON(S1, classy_node:hello()),
+       #{cluster := Cluster2} = ?ON(S2, classy_node:hello()),
+       %% Disable autocluster for now:
+       [?ON(I, classy_autocluster:disable()) || I <- Sites],
+       %% Update the discovery strategy:
        Strategy = {static, #{seeds => [N1, N2]}},
        [?ON(I,
             application:set_env(classy, discovery_strategy, Strategy))
         || I <- Sites],
-       ?block_until(#{?snk_kind := classy_member_join}),
-       ct:sleep(1000),
-       %% Verify candidates function:
-       {ok, Cluster} = ?ON(S1, classy:the_cluster()),
+       %% Verify candidates function's return:
        ?assertEqual(
-          {ok, [{Cluster, N2}]},
+          {ok, [{Cluster2, S2, N2}]},
           ?ON(S1, classy_autocluster:candidates())),
        ?assertEqual(
-          {ok, [{Cluster, N1}]},
+          {ok, [{Cluster1, S1, N1}]},
           ?ON(S2, classy_autocluster:candidates())),
+       %% Enable autocluster and wait until it does its job:
+       [?ON(I, classy_autocluster:enable()) || I <- Sites],
+       ?block_until(#{?snk_kind := classy_member_join}),
+       ct:sleep(1000),
        %% Verify that sites formed the cluster:
        ?retry(100, 10,
               begin
                 [?assertSameSet(
-                    [S1, S2],
+                    Sites,
                     ?ON(I, classy:sites()),
                     I)
-                 || I <- [S1, S2]]
+                 || I <- Sites]
               end)
      end,
      [ fun classy_ct:no_unexpected_events/1
      , fun events_on_all_sites/1
      ]).
 
-t_110_autocluster_disabled_by_kick(_) ->
+t_110_autocluster_ignore_known(_) ->
   S1 = <<"s1">>,
   S2 = <<"s2">>,
+  S3 = <<"s3">>,
   Sites = [S1, S2],
   ?check_trace(
      #{timetrap => ?timetrap},
      begin
-       %% Prepare system:
+       %% Prepare system. Only 2 sites are active in the beginning:
        N1 = create_start_site(S1, #{}),
        N2 = create_start_site(S2, #{}),
+       N3 = create_start_site(S3, #{}),
+       stop_site(S3),
        %% Update the discovery strategy in the runtime:
-       Strategy = {static, #{seeds => [N1, N2]}},
+       Strategy = {static, #{seeds => [N1, N2, N3]}},
        [?ON(I,
             application:set_env(classy, discovery_strategy, Strategy))
         || I <- Sites],
@@ -1300,19 +1322,31 @@ t_110_autocluster_disabled_by_kick(_) ->
                     I)
                  || I <- [S1, S2]]
               end),
-       %% Kick S1 kicks S2:
+       %% S1 kicks S2:
        ok = ?ON(S1, classy:kick_site(S2, kick)),
-       ?retry(100, 10,
-              begin
-                [?assertMatch([I], ?ON(I, classy:sites())) || I <- [S1, S2]]
-              end),
-       %% Autocluster on S2 is disabled:
-       ?assertNot(?ON(S2, classy_autocluster:is_active())),
-       %% 2. S1 itself leaves the old cluster:
-       ok = ?ON(S1, classy:kick_site(S1, kick)),
+       %% Let a few discovery intervals pass (CT sets it to 100):
        ct:sleep(1000),
-       %% S1 disables autocluster as well:
-       ?assertNot(?ON(S1, classy_autocluster:is_active()))
+       %% S2 doesn't re-join back:
+       ?assertMatch(
+          #{infos := #{ N1 := #{peers := P1}
+                      , N2 := #{peers := P2}
+                      }} when P1 =:= #{} andalso
+                              P2 =:= #{},
+           classy:info([N1, N2])),
+       %% But autocluster on S2 is still enabled:
+       ?assert(?ON(S2, classy_autocluster:is_active())),
+       %% Remove S1 from the picture:
+       stop_site(S1),
+       %% Now restart S3. S2 should join it:
+       restart_site(S3),
+       ?retry(100, 100,
+              begin
+                [?assertSameSet(
+                    [S2, S3],
+                    ?ON(I, classy:sites()),
+                    I)
+                 || I <- [S2, S3]]
+              end)
      end,
      [ fun classy_ct:no_unexpected_events/1
      , fun events_on_all_sites/1

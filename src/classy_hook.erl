@@ -90,6 +90,8 @@ init() ->
   classy_discovery_dns:install_dispatch_hook(),
   classy_discovery_k8s:install_dispatch_hook(),
   classy_discovery_etcd:install_dispatch_hook(),
+  %% Prevent autocluster from re-joining old clusters:
+  classy:pre_autocluster(fun classy_autocluster:filter_known/2, ?max_hook_prio),
   %% Restore aborted votes at the end of transition to the `cluster' RL:
   classy:on_run_level(fun classy_vote:on_run_level/2, #{prio => ?min_hook_prio + 1, timeout => infinity}),
   %% Fallback:
