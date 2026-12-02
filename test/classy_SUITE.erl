@@ -1274,7 +1274,7 @@ t_100_autocluster(_) ->
      , fun events_on_all_sites/1
      ]).
 
-t_110_autocluster_disabled_by_remote_kick(_) ->
+t_110_autocluster_disabled_by_kick(_) ->
   S1 = <<"s1">>,
   S2 = <<"s2">>,
   Sites = [S1, S2],
@@ -1307,7 +1307,12 @@ t_110_autocluster_disabled_by_remote_kick(_) ->
                 [?assertMatch([I], ?ON(I, classy:sites())) || I <- [S1, S2]]
               end),
        %% Autocluster on S2 is disabled:
-       ?assertNot(?ON(S2, classy_autocluster:is_active()))
+       ?assertNot(?ON(S2, classy_autocluster:is_active())),
+       %% 2. S1 itself leaves the old cluster:
+       ok = ?ON(S1, classy:kick_site(S1, kick)),
+       ct:sleep(1000),
+       %% S1 disables autocluster as well:
+       ?assertNot(?ON(S1, classy_autocluster:is_active()))
      end,
      [ fun classy_ct:no_unexpected_events/1
      , fun events_on_all_sites/1

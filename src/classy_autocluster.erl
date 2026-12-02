@@ -6,8 +6,8 @@
 -moduledoc """
 A server responsible for automatic peer discovery.
 
-NOTE: autocluster gets automatically disabled
-when the site gets kicked remotely.
+NOTE: autocluster gets automatically disabled when the site gets kicked from the cluster.
+That takes effect until the next node restart.
 """.
 
 -behavior(gen_server).

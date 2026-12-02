@@ -829,6 +829,8 @@ on_leave(S0 = #s{cluster = Cluster, site = Local}, Intent) ->
     {join, _} ->
       {ok, S#s{cluster = undefined}};
     _ ->
+      %% Disable auto-cluster to avoid immediately re-joining:
+      classy_autocluster:disable(),
       %% maybe_initialize_after_leave hook should've created cluster.
       %% Preserve the post-join bookkeeping in the new state, so that
       %% the 'EXIT' message of an aborted hook child is still handled:
@@ -1179,8 +1181,6 @@ apply_deltas_with_effects(Deltas, S0 = #s{cluster = Cluster, site = Local}) ->
            , local   => Local
            , remote  => Origin
            }),
-      %% Disable auto-cluster to avoid immediately re-joining:
-      classy_autocluster:disable(),
       %% Abort the post-join hooks: the ongoing join has been
       %% invalidated by the kick:
       on_leave(S0, kicked);
