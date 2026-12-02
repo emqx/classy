@@ -849,10 +849,9 @@ It allows the business code to pick the most appropriate cluster for automatic j
 WARNING: this hook cannot have side effects.
 """.
 -spec pre_autocluster(
-        fun((cluster_info(), Discovered) -> Discovered),
+        fun((cluster_info(), [classy_autocluster:candidate()]) -> [classy_autocluster:candidate()]),
         classy_hook:conf()
-       ) -> classy_hook:hook()
-  when Discovered :: [{cluster_id(), [node()]}].
+       ) -> classy_hook:hook().
 pre_autocluster(Hook, Prio) ->
   classy_hook:insert(?on_pre_autocluster, Hook, Prio).
 

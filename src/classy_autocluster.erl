@@ -5,9 +5,6 @@
 -module(classy_autocluster).
 -moduledoc """
 A server responsible for automatic peer discovery.
-
-NOTE: autocluster gets automatically disabled when the site gets kicked from the cluster.
-That takes effect until the next node restart.
 """.
 
 -behavior(gen_server).
@@ -19,6 +16,7 @@ That takes effect until the next node restart.
         , app_name/0
         , candidates/0
         , is_active/0
+        , filter_known/2
         ]).
 
 %% behavior callbacks:
@@ -27,7 +25,7 @@ That takes effect until the next node restart.
 %% internal exports:
 -export([]).
 
--export_type([]).
+-export_type([candidate/0]).
 
 -include_lib("snabbkaffe/include/trace.hrl").
 -include("classy_internal.hrl").
@@ -39,6 +37,8 @@ That takes effect until the next node restart.
 -record(call_is_active, {}).
 -record(cast_enable, {enable :: boolean()}).
 -record(to_discover, {}).
+
+-type candidate() :: {classy:cluster_id(), classy:site(), node()}.
 
 %%================================================================================
 %% API functions
@@ -81,6 +81,30 @@ candidates() ->
 -spec is_active() -> boolean().
 is_active() ->
   gen_server:call(?SERVER, #call_is_active{}).
+
+-doc """
+A hook that prevents autocluster from re-joining to former cluster members.
+
+This filter makes sure the semantics of @erlfn{ref,erlref,classy,kick_site,2} meet common expectations:
+a node kicked from the cluster does not immediately rejoin.
+
+Note that this only affects automatic discovery - manual rejoin is allowed.
+""".
+-spec filter_known(classy:cluster_info(), [candidate()]) -> [candidate()].
+filter_known(_, Discovered) ->
+  maybe
+    {ok, Local} ?= classy:the_site(),
+    {ok, MyCluster} ?= classy:the_cluster(),
+    lists:filter(
+      fun({Cluster, Remote, _}) ->
+          classy_membership:status(MyCluster, Local, Remote) =:= undefined andalso
+          classy_membership:status(Cluster, Local, Local) =/= false
+      end,
+      Discovered)
+  else
+    _ ->
+      []
+  end.
 
 %%================================================================================
 %% behavior callbacks
@@ -190,7 +214,7 @@ with_lock(Mod, Options, Fun) ->
       Other
   end.
 
--spec discover(module(), list()) -> {ok, [{classy:cluster_id(), node()}]} | ignore.
+-spec discover(module(), list()) -> {ok, [candidate()]} | ignore.
 discover(Mod, Options) ->
   Res = ?tp_span(debug, classy_autocluster_discover,
                  #{ mod => Mod
@@ -214,7 +238,7 @@ discover(Mod, Options) ->
       ignore
   end.
 
--spec rank_nodes([node()], classy:cluster_info()) -> [{classy:cluster_id(), node()}].
+-spec rank_nodes([node()], classy:cluster_info()) -> [candidate()].
 rank_nodes(Candidates, ClusterInfo = #{infos := SiteInfos}) ->
   L0 = lists:foldl(
          fun(Node, Acc) ->
@@ -230,7 +254,7 @@ rank_nodes(Candidates, ClusterInfo = #{infos := SiteInfos}) ->
          [],
          Candidates),
   L1 = lists:sort(L0),
-  InitialRanking = [{Cluster, Node} || {_NPeers, _Site, Cluster, Node} <- L1],
+  InitialRanking = [{Cluster, Site, Node} || {_NPeers, Site, Cluster, Node} <- L1],
   classy_hook:fold(
     ?on_pre_autocluster,
     [ClusterInfo],
@@ -238,7 +262,7 @@ rank_nodes(Candidates, ClusterInfo = #{infos := SiteInfos}) ->
 
 try_join([]) ->
   ignore;
-try_join([{Cluster, Node} | Rest]) ->
+try_join([{Cluster, _Remote, Node} | Rest]) ->
   case classy_node:join_node(Node, autocluster, Cluster) of
     ok ->
       ok;
