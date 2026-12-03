@@ -58,6 +58,7 @@ See also:
         , on_peer_restart/2
         , on_node_classify/2
         , pre_join/2
+        , hello_custom_data/2
         , post_join/2
         , pre_kick/2
         , on_kick_decided/2
@@ -80,6 +81,7 @@ See also:
 
              , join_intent/0
              , kick_intent/0
+             , hello/0
 
              , peer_info/0
              , info/0
@@ -149,6 +151,19 @@ When join is triggered by autocluster.
 @end itemize
 """.
 -type join_intent() :: term().
+
+-doc """
+Hello message of a site:
+the information that the joinee returns to the joiner during the cluster handshake.
+
+Apart from the mandatory entries, it contains the data added by
+@erlfn{ref,erlref,classy,hello_custom_data,2} hooks.
+""".
+-type hello() :: #{ site     := site()
+                  , cluster  := cluster_id()
+                  , mem_data := term()
+                  , atom()   => term()
+                  }.
 
 -doc """
 Kick intent is an arbitrary term passed to @erlfn{ref,erlref,classy,pre_kick,2}, @erlfn{ref,erlref,classy,on_kick_decided,2} and @erlfn{ref,erlref,classy,on_leave,2} hooks.
@@ -752,16 +767,35 @@ on_node_classify(Hook, Prio) ->
 -doc """
 Register a hook that is executed before the local node joins a different cluster.
 
+The hook receives the ID of the cluster, the ID of the remote site, the node name, the
+join intent, and the hello message of the remote site. The message carries the data that
+the remote site reports about itself, see
+@erlfn{ref,erlref,classy,hello_custom_data,2}.
+
 WARNING: this hook should not have side effects.
 It should only check if it is ok to join.
 """.
 -spec pre_join(
-        fun((cluster_id(), Remote, node(), join_intent()) -> ok | {error, _}),
+        fun((cluster_id(), site(), node(), join_intent(), hello()) -> ok | {error, _}),
         classy_hook:conf()
-       ) -> classy_hook:hook()
-  when Remote :: site().
-pre_join(Hook, Prio) ->
+       ) -> classy_hook:hook().
+pre_join(Hook, Prio) when is_function(Hook, 5) ->
   classy_hook:insert(?on_pre_join, Hook, Prio).
+
+-doc """
+Register a hook that adds an entry to the hello message of the local site.
+
+The hook takes no arguments and returns @code{@{Key, Value@}}.
+It runs every time the hello message is created, so it must be cheap.
+If several hooks return the same key, the hook with the highest priority wins.
+
+The entry is ignored when @code{Key} is not an atom, or when it is one of the mandatory
+entries of the message: @code{site}, @code{cluster}, @code{mem_data}.
+They describe the site as it is, and cannot be overridden.
+""".
+-spec hello_custom_data(fun(() -> {atom(), term()}), classy_hook:conf()) -> classy_hook:hook().
+hello_custom_data(Hook, Prio) when is_function(Hook, 0) ->
+  classy_hook:insert(?on_hello_custom_data, Hook, Prio).
 
 -doc """
 Register a hook that is executed after the local site joins a cluster.

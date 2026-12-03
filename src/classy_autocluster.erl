@@ -178,7 +178,9 @@ terminate(Reason, _S) ->
 
 handle_discover(S0) ->
   S = S0#s{t = undefined},
-  is_singleton() andalso discover_and_join(),
+  %% A site with the singleton strategy never joins a cluster:
+  classy_discovery_strategy:is_singleton_strategy() orelse
+    (is_singleton() andalso discover_and_join()),
   wakeup(S).
 
 -spec discover_and_join() -> ok | ignore | {error, _}.

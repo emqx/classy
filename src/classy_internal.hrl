@@ -39,6 +39,7 @@
 -define(on_pre_autoclean, on_pre_autoclean).
 -define(on_pre_autocluster, on_pre_autocluster).
 -define(on_enrich_site_info, on_enrich_site_info).
+-define(on_hello_custom_data, on_hello_custom_data).
 -define(on_peer_liveness_change, on_peer_liveness_change).
 -define(on_peer_restart, on_peer_restart).
 -define(on_peer_node_change, on_peer_node_change).

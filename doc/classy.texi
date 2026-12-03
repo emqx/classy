@@ -187,6 +187,20 @@ The document was typeset with
     @{manual, []@}
     @end example
 
+  @node Singleton
+  @section Singleton
+    ``Singleton'' strategy is a promise that the site never becomes a member of a multi-site cluster.
+    Like the ``Manual'' strategy, it disables automatic peer discovery.
+    Additionally, a join is refused when either the joining site or the site being joined uses this strategy:
+    @erlfn{ref,erlref,classy,join_node,2} returns @code{@{error, @{singleton_strategy, Node@}@}},
+    where @code{Node} is the site that uses the strategy.
+
+    Example configuration:
+
+    @example
+    @{singleton, []@}
+    @end example
+
   @node Static
   @section Static
      Join one of the nodes explicitly pre-configured in the list.
