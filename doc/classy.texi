@@ -50,6 +50,7 @@ The document was typeset with
   classy implements a standalone persistent table similar to mnesia @code{local_content} @code{disk_copies} table
   that can be used by third-party applications:
   @erlmodref{ref,classy_table}
+  Several tables can be backed up at one point in time with @erlfn{link,erlref,classy,backup,2}.
 
   @item @emph{Unique ID generation}:
   @erlmodref{ref,classy_uid}
@@ -506,6 +507,22 @@ The document was typeset with
       Consider cluster discovery complete when the intersection of the site sets specified by this parameter,
       with the local site subtracted,
       contains at least one item.
+
+  @section Backup
+    @defen{backup_timeout, @code{timeout()}, @code{30_000}}
+
+      @emph{Unit}: ms.
+
+      Time that one phase of @erlfn{link,erlref,classy,backup,2} may take.
+      The backup is aborted when a table server has not reported in after this time,
+      or when it has not dumped its table after this time.
+
+    @defen{backup_init_timeout, @code{timeout()}, @code{5_000}}
+
+      @emph{Unit}: ms.
+
+      Time that the backup coordinator waits for the backup request after it is started.
+      It stops when no request arrives.
 
 @node API Reference
 @chapter API Reference

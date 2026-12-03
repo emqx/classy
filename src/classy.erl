@@ -45,6 +45,7 @@ See also:
         , node_sets/0
         , stop_system/0
         , stop_system/1
+        , backup/2
         ]).
 
 -export([ on_node_init/2
@@ -636,6 +637,80 @@ Calculate how many nodes can be down while cluster still can maintain quorum.
 """.
 fault_tolerance(N) ->
   N - quorum(N).
+
+%%--------------------------------------------------------------------------------
+%% Backup
+%%--------------------------------------------------------------------------------
+
+-doc """
+Back up classy tables into the directory @code{Dir}.
+
+One file is created in @code{Dir} for each table of @code{Tables}.
+It is named after the table,
+and it has the format of a compacted WAL of the table,
+so the table can be restored from it:
+copy the file into @ref{table_dir} while the table is closed.
+The backup contains everything that is in the table,
+including the records that are not flushed to the WAL yet.
+
+@strong{The tables are captured together.}
+No table of @code{Tables} is modified while the backup is in progress:
+each operation that modifies a table waits until all the tables are dumped,
+and so does the process that made it.
+Lookups and selects do not wait.
+Each table is captured at the moment its server receives the backup request.
+Therefore the backup takes as long as the slowest table needs to dump its data,
+and all the tables of @code{Tables} stay unavailable for modifications that long.
+
+Only one backup can run at a time.
+An empty list of tables is accepted.
+
+When the backup fails, the files that have already been created are not removed.
+Do not restore tables from @code{Dir} unless this function returned @code{@{ok, Dir@}}.
+In every case the tables keep working.
+
+@itemize
+@item @code{@{ok, Dir@}}
+
+@item @code{@{error, @{badarg, [Dir, Tables]@}@}}:
+an argument has a wrong type.
+
+@item @code{@{error, @{noproc, Tab@}@}}:
+a table from @code{Tables} has no server.
+No table was touched.
+
+@item @code{@{error, @{cannot_create_backup_dir, Dir, Reason@}@}}:
+the backup directory cannot be created.
+No table was touched.
+
+@item @code{@{error, backup_in_progress@}}:
+another backup is running.
+
+@item @code{@{error, timeout@}}:
+a table server did not report in, or did not dump its table, within @ref{backup_timeout}.
+
+@item @code{@{error, @{table_down, Tab, Reason@}@}}:
+the server of a table died during the backup.
+
+@item @code{@{error, @{backup_failed, Tab, Class, Reason@}@}}:
+the server of a table failed to dump it.
+
+@item @code{@{error, backup_coordinator_unavailable@}}:
+the backup coordinator could not be started,
+or it stopped before it could accept the request three times in a row.
+The usual cause is that the classy system is not running.
+
+@end itemize
+""".
+-spec backup(file:filename(), [classy_table:tab()]) -> {ok, file:filename()} | {error, _}.
+backup(Dir, Tables) ->
+  maybe
+    true ?= is_list(Dir) orelse is_binary(Dir) orelse {error, {badarg, [Dir, Tables]}},
+    true ?= is_list(Tables) orelse {error, {badarg, [Dir, Tables]}},
+    false ?= classy_backup_coordinator:is_active() andalso {error, backup_is_already_in_progress},
+    {ok, Coordinator} ?= classy_backup_coordinator:start(),
+    classy_backup_coordinator:backup(Coordinator, Dir, Tables)
+  end.
 
 %%--------------------------------------------------------------------------------
 %% Hooks
