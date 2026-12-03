@@ -62,8 +62,8 @@ init([]) ->
      },
   ETCD = case classy_discovery_strategy:get() of
            {classy_discovery_etcd, Options} ->
-             case proplists:get_value(version, Options, v3) of
-               v3 ->
+             case classy_discovery_etcd:needs_server(Options) of
+               true ->
                  [#{id       => classy_discovery_etcd,
                     start    => {classy_discovery_etcd, start_link, [Options]},
                     restart  => permanent,
@@ -71,7 +71,7 @@ init([]) ->
                     type     => worker,
                     modules  => [classy_discovery_etcd]
                    }];
-               _ ->
+               false ->
                  []
              end;
            _Other ->

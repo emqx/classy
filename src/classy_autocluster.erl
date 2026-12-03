@@ -203,7 +203,7 @@ discover_and_join() ->
           end)
     end).
 
--spec with_lock(module(), list(), fun(() -> Ret)) -> Ret | ignore | {error, _}.
+-spec with_lock(module(), classy_discovery_strategy:options(), fun(() -> Ret)) -> Ret | ignore | {error, _}.
 with_lock(Mod, Options, Fun) ->
   case classy_discovery_strategy:lock(Mod, Options) of
     ok ->
@@ -216,7 +216,7 @@ with_lock(Mod, Options, Fun) ->
       Other
   end.
 
--spec discover(module(), list()) -> {ok, [candidate()]} | ignore.
+-spec discover(module(), classy_discovery_strategy:options()) -> {ok, [candidate()]} | ignore.
 discover(Mod, Options) ->
   Res = ?tp_span(debug, classy_autocluster_discover,
                  #{ mod => Mod

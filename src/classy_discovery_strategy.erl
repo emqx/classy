@@ -41,7 +41,8 @@ This module defines a behavior of discovery strategy.
 
 -type t() :: {module(), options()}.
 
--type options() :: term().
+%% Strategy-specific parameters of the discovery_strategy configuration.
+-type options() :: map().
 
 -callback discover(options()) -> {ok, [node()]} | {error, term()}.
 
@@ -99,7 +100,7 @@ is_singleton_strategy() ->
 -doc false.
 -spec get_conf() -> {atom(), options()}.
 get_conf() ->
-  application:get_env(classy, discovery_strategy, {manual, []}).
+  application:get_env(classy, discovery_strategy, {manual, #{}}).
 
 -doc """
 A hook that reports in the hello message of the local site whether it uses the

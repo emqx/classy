@@ -162,7 +162,7 @@ The document was typeset with
 
   @enumerate
     @item Discovery method, such as @code{static}
-    @item Method-specific parameters
+    @item Method-specific parameters, passed to the strategy as a map
   @end enumerate
 
   New methods can be registered using @erlfn{ref,erlref,classy_discovery_strategy,hook,2} function.
@@ -292,37 +292,39 @@ The document was typeset with
 
     @table @code
       @item server
-      Type: @code{[string()]} (Required).
+      Type: @code{[string() | binary()]} (Required).
 
-      List of etcd server addresses to connect to.
+      Non-empty list of the etcd endpoints,
+      for example @code{["http://127.0.0.1:2379"]}.
 
       @item prefix
-      Type: @code{string()} (Required).
+      Type: @code{string() | binary()} (Required).
 
-      Key prefix to use for service discovery.
+      Prefix added to etcd keys.
 
       @item version
       Type: @code{v2 | v3}, default: @code{v3}.
 
       Version of the etcd API to use.
+      The @code{v3} API is accessed through an etcd connection process,
+      that @code{classy_autocluster_sup} starts together with the autocluster process.
 
       @item ssl_options
       Type: @code{[proplists:property()]}, default: @code{[]}.
 
-      TLS options.
+      Property list with the TLS options of the connection to etcd.
       TLS is disabled when the list is empty,
       or when it contains @code{@{enable, false@}}.
 
       @item cluster_name
-      Type: @code{string()}.
+      Type: @code{string() | binary()}, default: @code{"ekkacl"}.
 
-      Cluster name used as a part of the etcd key path.
-      Only used by the @code{v2} API version.
+      Logical name of the cluster, used as a part of the etcd key by the @code{v2} API version.
 
       @item node_ttl
-      Type: @code{pos_integer()}.
+      Type: @code{pos_integer()}, default: @code{60}.
 
-      TTL of the etcd key holding the node information, in seconds.
+      Lifetime of the node key in seconds.
       Only used by the @code{v2} API version.
     @end table
 

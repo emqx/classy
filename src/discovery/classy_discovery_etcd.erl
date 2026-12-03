@@ -15,6 +15,13 @@
 %%--------------------------------------------------------------------
 -module(classy_discovery_etcd).
 
+-moduledoc """
+Discovery of the peers by querying the etcd service.
+
+The @code{v3} API is accessed through an etcd connection process,
+started by @code{classy_autocluster_sup}.
+The @code{v2} API is accessed over HTTP and does not need the connection process.
+""".
 -behaviour(classy_discovery_strategy).
 
 -behaviour(gen_server).
@@ -28,6 +35,7 @@
         , register/1
         , unregister/1
         , dispatch/1
+        , needs_server/1
         ]).
 
 -export([start_link/1]).
@@ -41,6 +49,10 @@
         ]).
 
 -define(SERVER, ?MODULE).
+
+-define(DEFAULT_CLUSTER_NAME, "ekkacl").
+
+-define(DEFAULT_NODE_TTL, 60).
 
 -record(state,
         { prefix
@@ -65,6 +77,8 @@
         , v3_unregister/1
         ]).
 
+-type options() :: classy_discovery_strategy:options().
+
 -define(LOG(Level, Format, Args), logger:Level("Classy(etcd): " ++ Format, Args)).
 
 install_dispatch_hook() ->
@@ -75,6 +89,16 @@ dispatch({etcd, _}) ->
 dispatch(_) ->
   undefined.
 
+-doc """
+Return @code{true} if the strategy needs the etcd connection process.
+
+Only the @code{v3} API needs it.
+""".
+-spec needs_server(options()) -> boolean().
+needs_server(Options) ->
+  maps:get(version, Options, v3) =:= v3.
+
+-spec start_link(options()) -> {ok, pid()} | ignore | {error, term()}.
 start_link(Options) ->
   gen_server:start_link({local, ?SERVER}, ?MODULE, Options, []).
 
@@ -102,7 +126,7 @@ unregister(Options) ->
 %%--------------------------------------------------------------------
 
 etcd_apply(Action, Options) ->
-  case proplists:get_value(version, Options, v3) of
+  case maps:get(version, Options, v3) of
     v3 -> etcd_v3(Action);
     v2 -> etcd_v2(Action, Options)
   end.
@@ -175,7 +199,7 @@ extract_nodes(Response) ->
   [extract_node(V) || V <- maps:get(<<"nodes">>, maps:get(<<"node">>, Response), [])].
 
 ensure_node_ttl(Options) ->
-  Ttl = proplists:get_value(node_ttl, Options),
+  Ttl = maps:get(node_ttl, Options, ?DEFAULT_NODE_TTL),
   MFA = {?MODULE, etcd_set_node_key, [Options]},
   case classy_autocluster_sup:start_child(ekka_node_ttl, [Ttl, MFA]) of
     {ok, _Pid}                       -> ok;
@@ -187,31 +211,28 @@ extract_node(V) ->
   list_to_atom(binary_to_list(lists:last(binary:split(maps:get(<<"key">>, V), <<"/">>, [global])))).
 
 ensure_nodes_path(Options) ->
-  etcd_set(server(Options), nodes_path(Options), [{dir, true}], ssl_options(Options)).
+  etcd_set(servers(Options), nodes_path(Options), [{dir, true}], ssl_options(Options)).
 
 etcd_get_nodes_key(Options) ->
-  etcd_get(server(Options), nodes_path(Options), [{recursive, true}], ssl_options(Options)).
+  etcd_get(servers(Options), nodes_path(Options), [{recursive, true}], ssl_options(Options)).
 
 etcd_set_node_key(Options) ->
-  Ttl = config(node_ttl, Options),
-  etcd_set(server(Options), node_path(Options), [{ttl, Ttl}], ssl_options(Options)).
+  Ttl = maps:get(node_ttl, Options, ?DEFAULT_NODE_TTL),
+  etcd_set(servers(Options), node_path(Options), [{ttl, Ttl}], ssl_options(Options)).
 
 etcd_del_node_key(Options) ->
-  etcd_del(server(Options), node_path(Options), [], ssl_options(Options)).
+  etcd_del(servers(Options), node_path(Options), [], ssl_options(Options)).
 
 etcd_set_lock_key(Options) ->
   Values = [{ttl, 30}, {'prevExist', false}, {value, node()}],
-  etcd_set(server(Options), lock_path(Options), Values, ssl_options(Options)).
+  etcd_set(servers(Options), lock_path(Options), Values, ssl_options(Options)).
 
 etcd_del_lock_key(Options) ->
   Values = [{'prevExist', true}, {'prevValue', node()}],
-  etcd_del(server(Options), lock_path(Options), Values, ssl_options(Options)).
-
-server(Options) ->
-  config(server, Options).
+  etcd_del(servers(Options), lock_path(Options), Values, ssl_options(Options)).
 
 ssl_options(Options) ->
-  case proplists:get_value(ssl_options, Options, []) of
+  case maps:get(ssl_options, Options, []) of
     [] ->
       [];
     SSLOptions ->
@@ -220,9 +241,6 @@ ssl_options(Options) ->
         false -> []
       end
   end.
-
-config(Key, Options) ->
-  proplists:get_value(Key, Options).
 
 etcd_get(Servers, Key, Params, HttpOpts) ->
   classy_httpc:get(scheme(rand_addr(Servers)), Key, Params, HttpOpts).
@@ -243,14 +261,31 @@ lock_path(Options) ->
   with_prefix(Options, "/lock").
 
 with_prefix(Options, Path) ->
-  Prefix = config(prefix, Options),
-  Cluster = config(cluster_name, Options),
-  lists:concat(["v2/keys/", Prefix, "/", Cluster, Path]).
+  lists:concat(["v2/keys/", prefix(Options), "/", cluster_name(Options), Path]).
 
 rand_addr([Addr]) ->
   Addr;
 rand_addr(AddrList) ->
   lists:nth(rand:uniform(length(AddrList)), AddrList).
+
+%%--------------------------------------------------------------------
+%% Options
+%%--------------------------------------------------------------------
+
+%% Endpoints of the etcd service, as strings.  The option is required.
+-spec servers(options()) -> [string()].
+servers(Options) ->
+  [to_str(Server) || Server <- maps:get(server, Options)].
+
+prefix(Options) ->
+  to_str(maps:get(prefix, Options)).
+
+cluster_name(Options) ->
+  to_str(maps:get(cluster_name, Options, ?DEFAULT_CLUSTER_NAME)).
+
+%% The configuration values may arrive as strings or as binaries:
+to_str(Value) when is_binary(Value) -> binary_to_list(Value);
+to_str(Value) when is_list(Value) -> Value.
 
 %%--------------------------------------------------------------------
 %% v3
@@ -358,8 +393,9 @@ v3_node_key(Prefix, Node) ->
 %%--------------------------------------------------------------------
 init(Options) ->
   process_flag(trap_exit, true),
-  Servers = proplists:get_value(server, Options, []),
-  Prefix = proplists:get_value(prefix, Options),
+  %% Validate the options before connecting to etcd:
+  Servers = servers(Options),
+  Prefix = prefix(Options),
   Hosts = [remove_scheme(Server) || Server <- Servers],
   TransportOpts = case ssl_options(Options) of
                     [] -> [{transport, tcp}];
