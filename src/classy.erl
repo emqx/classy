@@ -868,7 +868,7 @@ The entry is ignored when @code{Key} is not an atom, or when it is one of the ma
 entries of the message: @code{site}, @code{cluster}, @code{mem_data}.
 They describe the site as it is, and cannot be overridden.
 """.
--spec hello_custom_data(fun(() -> {atom(), term()}), classy_hook:conf()) -> classy_hook:hook().
+-spec hello_custom_data(fun(() -> #{atom() => term()}), classy_hook:conf()) -> classy_hook:hook().
 hello_custom_data(Hook, Prio) when is_function(Hook, 0) ->
   classy_hook:insert(?on_hello_custom_data, Hook, Prio).
 

@@ -488,11 +488,12 @@ hello() ->
 -doc false.
 -spec custom_hello_data() -> #{atom() => term()}.
 custom_hello_data() ->
-  %% The hooks with the highest priority come first, and their entries win:
-  maps:from_list(
-    lists:reverse(
-      [KV || {Key, _Value} = KV <- classy_hook:map(?on_hello_custom_data, []),
-             is_atom(Key)])).
+  maps:filter(
+    fun(K, _) -> is_atom(K) end,
+    lists:foldl(
+      fun maps:merge/2,
+      #{},
+      classy_hook:map(?on_hello_custom_data, []))).
 
 -doc false.
 on_ptab_update(_, Op) ->

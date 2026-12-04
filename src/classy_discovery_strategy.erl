@@ -108,9 +108,9 @@ A hook that reports in the hello message of the local site whether it uses the
 
 It is registered as a @erlfn{ref,erlref,classy,hello_custom_data,2} hook.
 """.
--spec hello_custom_data() -> {singleton_strategy, boolean()}.
+-spec hello_custom_data() -> #{singleton_strategy => boolean()}.
 hello_custom_data() ->
-  {singleton_strategy, is_singleton_strategy()}.
+  #{singleton_strategy => is_singleton_strategy()}.
 
 -doc """
 A hook that refuses joining a cluster when either side uses the @code{singleton} strategy.

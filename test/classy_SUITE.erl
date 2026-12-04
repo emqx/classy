@@ -2917,22 +2917,22 @@ fuzz_node_name(Site) ->
 %% Hooks used by `t_130_hello_custom_data':
 
 hello_custom() ->
-  {custom_key, 42}.
+  #{custom_key => 42}.
 
 hello_custom_low() ->
-  {custom_key, low}.
+  #{custom_key => low}.
 
 hello_override() ->
-  {site, ?OVERRIDE}.
+  #{site => ?OVERRIDE}.
 
 hello_override_cluster() ->
-  {cluster, ?OVERRIDE}.
+  #{cluster => ?OVERRIDE}.
 
 hello_override_mem_data() ->
-  {mem_data, ?OVERRIDE}.
+  #{mem_data => ?OVERRIDE}.
 
 hello_invalid() ->
-  {?INVALID_KEY, 42}.
+  #{?INVALID_KEY => 42}.
 
 pre_join_with_hello(Cluster, Remote, Node, Intent, Hello) ->
   persistent_term:put(
