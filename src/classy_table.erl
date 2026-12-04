@@ -1129,21 +1129,30 @@ handle_backup(Coordinator, S = #s{name = Tab}) ->
 %% The file has the format of a compacted WAL of the table,
 %% so the table can be restored from it.
 -spec do_backup(file:filename(), s()) -> ok | {error, _}.
-do_backup(Dir, #s{name = Tab, ets = ETS, wal_version = Vsn}) ->
+do_backup(Dir, #s{name = Tab, ets = ETS, wal_version = Vsn} = S) ->
   File = log_name(Dir, Tab, ""),
   try
+    %% Verify that the backup is outside of the normal directory:
+    filename:dirname(File) =:= filename:dirname(log_name(S, "")) andalso
+      throw({unsafe_backup_dir, Dir}),
     %% An older backup of the table must not be appended to:
-    file:delete(File),
+    case file:delete(File) of
+      ok -> ok;
+      {error, enoent} -> ok;
+      {error, DelErr} -> throw({cannot_delete_old_backup, File, DelErr})
+    end,
     {ok, Log} = open_log(File, read_write),
     try
-      %% TODO: add flush markers
-      do_write_log(Log, [?vsn(Vsn)]),
+      ok = do_write_log(Log, [?vsn(Vsn), ?flush_begin(0)]),
+      %% NOTE: vsn doesn't increment size:
       _ = dump_ets(Log, 0, ets:match(ETS, '$1', batch_size())),
-      ok
+      ok = do_write_log(Log, [?flush_end(0)])
     after
       close_log(Log)
     end
   catch
+    throw:Err ->
+      {error, Err};
     EC:Err:Stack ->
       ?tp(error, ?classy_table_anomaly,
           #{ type  => failed_backup

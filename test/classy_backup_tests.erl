@@ -44,8 +44,14 @@ backup_test() ->
        ?assertEqual(ok, classy_table:dirty_write(T2, y, "why")),
        ?assertEqual({ok, Dir}, classy:backup(Dir, [T2, T1])),
        ?assertMatch([{v, 1} | _], wal(Dir, T1)),
-       ?assertSameSet([{w, a, 1}, {w, b, 2}], tl(wal(Dir, T1))),
-       ?assertSameSet([{w, y, "why"}], tl(wal(Dir, T2))),
+       ?assertMatch(
+          [{v, 1}, {f, 0, 0}, {w, K1, V1}, {w, K2, V2}, {f, 1, 0}] when
+              (K1 =:= a andalso V1 =:= 1 andalso K2 =:= b andalso V2 =:= 2) orelse
+              (K1 =:= b andalso V1 =:= 2 andalso K2 =:= a andalso V2 =:= 1),
+          wal(Dir, T1)),
+       ?assertMatch(
+          [{v, 1}, {f, 0, 0}, {w, y, "why"}, {f, 1, 0}],
+          wal(Dir, T2)),
        assert_coordinator_stopped(),
        ?assertEqual(ok, classy_table:write(T1, c, 3)),
        ?assertEqual([3], classy_table:lookup(T1, c))
@@ -91,8 +97,12 @@ backup_duplicates_test() ->
     ?assertEqual(ok, classy_table:open(T2, #{})),
     ?assertEqual({ok, Dir}, classy:backup(Dir, [T1, T1, T2])),
     %% Both tables were dumped exactly once:
-    ?assertMatch([{v, 1}], wal(Dir, T1)),
-    ?assertMatch([{v, 1}], wal(Dir, T2)),
+    ?assertMatch(
+       [{v, 1}, {f, 0, 0}, {f, 1, 0}],
+       wal(Dir, T1)),
+    ?assertMatch(
+       [{v, 1}, {f, 0, 0}, {f, 1, 0}],
+       wal(Dir, T2)),
     assert_coordinator_stopped()
   after
     cleanup(Clean)
@@ -216,7 +226,9 @@ backup_blocks_writes_test() ->
          {written, ok} -> ok
        after 2_000 -> error(write_did_not_finish)
        end,
-       ?assertSameSet([{w, before, 1}], tl(wal(Dir, T1))),
+       ?assertMatch(
+          [{v, 1}, {f, 0, 0}, {w, before, 1}, {f, 1, 0}],
+          wal(Dir, T1)),
        ?assertEqual([2], classy_table:lookup(T1, later)),
        assert_coordinator_stopped()
      after
@@ -331,8 +343,12 @@ backup_coordinator_killed_test() ->
        %% Next backup should succeed:
        ?assertEqual({ok, Dir}, classy:backup(Dir, [T1, T2])),
        assert_coordinator_stopped(),
-       ?assertMatch([{v, 1}, {w, a, 1}], wal(Dir, T1)),
-       ?assertMatch([{v, 1}, {w, b, 2}], wal(Dir, T2))
+       ?assertMatch(
+          [{v, 1}, {f, 0, 0}, {w, a, 1}, {f, 1, 0}],
+          wal(Dir, T1)),
+       ?assertMatch(
+          [{v, 1}, {f, 0, 0}, {w, b, 2}, {f, 1, 0}],
+          wal(Dir, T2))
      after
        cleanup(Clean)
      end,
@@ -359,12 +375,16 @@ backup_dump_failed_test() ->
        ?assertEqual(ok, classy_table:open(T2, #{})),
        %% A directory in the place where the backup of T2 has to be written:
        ok = filelib:ensure_path(filename:join(Dir, atom_to_list(T2))),
-       ?assertMatch({error, {backup_failed, T2, error, _}}, classy:backup(Dir, [T1, T2])),
+       ?assertMatch(
+          {error, {cannot_delete_old_backup, _, _}},
+          classy:backup(Dir, [T1, T2])),
        assert_coordinator_stopped(),
        ?assertEqual(ok, classy_table:write(T1, a, 1)),
        %% The write waited for the dump of T1, so the dump is over. Its file
        %% is left behind: a failed backup does not clean up.
-       ?assertMatch([{v, 1}], wal(Dir, T1)),
+       ?assertMatch(
+          [{v, 1}, {f, 0, 0}, {f, 1, 0}],
+          wal(Dir, T1)),
        ?assertEqual(ok, classy_table:write(T2, b, 2)),
        ?assertEqual([1], classy_table:lookup(T1, a)),
        ?assertEqual([2], classy_table:lookup(T2, b))
@@ -372,10 +392,9 @@ backup_dump_failed_test() ->
        cleanup(Clean)
      end,
      [ fun(Trace) ->
-           %% The failed dump is the only anomaly, and nothing else went wrong:
-           ?assertMatch([#{type := failed_backup, table := T2}], ?of_kind([?classy_table_anomaly], Trace)),
+           ?assertMatch([], ?of_kind([?classy_table_anomaly], Trace)),
            ?assertMatch([], ?of_kind([?classy_unknown_event, ?classy_abnormal_exit], Trace)),
-           ?assertMatch([#{reason := {backup_failed, T2, error, _}}],
+           ?assertMatch([#{reason := {cannot_delete_old_backup, _, _}}],
                         ?of_kind([?classy_backup_coord_aborted], Trace))
        end
      ]).
