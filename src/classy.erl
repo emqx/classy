@@ -74,6 +74,7 @@ See also:
         , fallback_get_cluster/1
         , fallback_get_meta/2
         , fallback_get_peer_nodes/1
+        , fallback_hello_custom_data/2
         , extra_sync_targets/1
         ]).
 
@@ -1090,6 +1091,16 @@ It implies that all nodes subsequently update to classy-aware code.
 -spec fallback_get_peer_nodes(fun((node()) -> {ok, [node()]} | undefined)) -> classy_hook:hook().
 fallback_get_peer_nodes(Hook) ->
   classy_hook:insert(?fallback_get_peer_nodes, Hook, 0).
+
+-doc """
+Fallback: get hello_custom_data of a given node.
+""".
+-spec fallback_hello_custom_data(
+        fun((node()) -> {ok, #{atom() => term()}} | {error, _}),
+        classy_hook:conf()
+       ) -> classy_hook:hook().
+fallback_hello_custom_data(Hook, Prio) ->
+  classy_hook:insert(?fallback_hello_custom_data, Hook, Prio).
 
 -doc """
 Register a callback that returns a list of extra CRDT sync targets for a cluster.

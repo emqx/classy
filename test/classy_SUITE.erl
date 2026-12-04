@@ -2436,31 +2436,58 @@ t_600_fallback(_) ->
        %% 1.2 Fallback peers return different clusters:
        ?ON(S2,
            begin
-             classy:fallback_get_site(
-               fun(N) ->
-                   case N of
-                     N1 -> {ok, S1};
-                     N2 -> {ok, S2};
-                     _ -> {ok, atom_to_binary(N)}
-                   end
-               end),
              classy:fallback_get_meta(
                fun(Node, Acc) ->
                    Acc#{added_by_hook => Node}
                end,
                0),
-             classy:fallback_get_cluster(
-               fun(_) ->
-                   {ok, rand:bytes(16)}
-               end),
              classy:fallback_get_peer_nodes(
                fun(_) ->
                    {ok, ['badnode@badhost1', 'badnode@badhost2']}
                end)
            end),
+       Hooks1 = ?ON(S2,
+                    [ classy:fallback_get_site(
+                        fun(N) ->
+                            case N of
+                              N1 -> {ok, S1};
+                              N2 -> {ok, S2};
+                              _ -> {ok, atom_to_binary(N)}
+                            end
+                        end)
+                    , classy:fallback_get_cluster(
+                        fun(_) ->
+                            {ok, rand:bytes(16)}
+                        end)
+                    ]),
        ?assertMatch(
           {error, {inconsistent_cluster_fallback, _}},
           ?ON(S2, classy:join_node(N1, join))),
+       ?ON(S2, [classy_hook:unhook(I) || I <- Hooks1]),
+       %% 1.3 Hello custom data returns an error:
+       Hooks2 = ?ON(S2,
+                    [ classy:fallback_get_site(
+                        fun(N) ->
+                            case N of
+                              N1 -> {ok, S1};
+                              N2 -> {ok, S2};
+                              _ -> undefined
+                            end
+                        end)
+                    , classy:fallback_get_cluster(
+                        fun(_) ->
+                            {ok, Cluster}
+                        end)
+                    , classy:fallback_hello_custom_data(
+                        fun(Node) ->
+                            {error, notmyday}
+                        end,
+                        0)
+                    ]),
+       ?assertMatch(
+          {error, notmyday},
+          ?ON(S2, classy:join_node(N1, join))),
+       ?ON(S2, [classy_hook:unhook(I) || I <- Hooks2]),
        %% 2. Fix the fallback, so all nodes report the same cluster,
        %% and bad nodes don't report site ID:
        ?ON(S2,
@@ -2476,8 +2503,17 @@ t_600_fallback(_) ->
              classy:fallback_get_cluster(
                fun(_) ->
                    {ok, Cluster}
-               end)
+               end),
+             classy:fallback_hello_custom_data(
+               fun(Node) ->
+                   {ok, #{custom_data => Node}}
+               end,
+               0)
            end),
+       %% Verify fallback hello message:
+       ?assertMatch(
+          #{site := S1, cluster := _, mem_data := _, custom_data := N1},
+          ?ON(S2, classy_node:hello(N1))),
        ?assertMatch(
           ok,
           ?ON(S2, classy:join_node(N1, join))),

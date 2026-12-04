@@ -33,6 +33,7 @@ Management of the local site and node.
 
 %% internal exports:
 -export([ hello/0
+        , hello/1
         , start_link_post_join/6
         , post_join_child/6
         , on_ptab_update/2
@@ -486,14 +487,22 @@ hello() ->
   end.
 
 -doc false.
--spec custom_hello_data() -> #{atom() => term()}.
-custom_hello_data() ->
-  maps:filter(
-    fun(K, _) -> is_atom(K) end,
-    lists:foldl(
-      fun maps:merge/2,
-      #{},
-      classy_hook:map(?on_hello_custom_data, []))).
+-spec hello(node()) -> bootstrap_info() | {error, _}.
+hello(Node) ->
+  try erpc:call(Node, ?MODULE, hello, [], classy_lib:rpc_timeout()) of
+    #{site := _, cluster := _, mem_data := _} = Hello ->
+      Hello;
+    Other ->
+      {error, {bad_hello, Node, Other}}
+  catch
+    error:{exception, undef, _} ->
+      %% Node may be old and not classy-aware. Try fallback:
+      hello_fallback(Node);
+    error:Err ->
+      {error, Err};
+    EC:Err:Stack ->
+      {error, {EC, Err, Stack}}
+  end.
 
 -doc false.
 on_ptab_update(_, Op) ->
@@ -598,6 +607,33 @@ unlock_join_remote(Node, Pid) ->
 %% Internal functions
 %%================================================================================
 
+-spec custom_hello_data() -> #{atom() => term()}.
+custom_hello_data() ->
+  maps:filter(
+    fun(K, _) -> is_atom(K) end,
+    lists:foldl(
+      fun maps:merge/2,
+      #{},
+      classy_hook:map(?on_hello_custom_data, []))).
+
+-spec fallback_hello_custom_data(node()) -> {ok, #{atom() => term()}} | {error, _}.
+fallback_hello_custom_data(Node) ->
+  L = classy_hook:map(?fallback_hello_custom_data, [Node]),
+  try
+    {ok, lists:foldl(
+           fun(Val, Acc) ->
+               case Val of
+                 {ok, Map} when is_map(Map) -> maps:merge(Acc, Map);
+                 {error, _} = Err           -> throw(Err);
+                 Other                      -> throw({error, Other})
+               end
+           end,
+           #{},
+           L)}
+  catch Err ->
+      Err
+  end.
+
 -spec verify_hello(
         node(),
         classy:cluster_id() | any,
@@ -614,23 +650,6 @@ verify_hello(Node, ExpectedCluster, Intent) ->
     Hello
   end.
 
--spec hello(node()) -> bootstrap_info() | {error, _}.
-hello(Node) ->
-  try erpc:call(Node, ?MODULE, hello, [], classy_lib:rpc_timeout()) of
-    #{site := _, cluster := _, mem_data := _} = Hello ->
-      Hello;
-    Other ->
-      {error, {bad_hello, Node, Other}}
-  catch
-    error:{exception, undef, _} ->
-      %% Node may be old and not classy-aware. Try fallback:
-      hello_fallback(Node);
-    error:Err ->
-      {error, Err};
-    EC:Err:Stack ->
-      {error, {EC, Err, Stack}}
-  end.
-
 -spec hello_fallback(node()) -> bootstrap_info() | {error, _}.
 hello_fallback(Node) ->
   case the_site() of
@@ -642,10 +661,13 @@ hello_fallback(Node) ->
         true ?= is_list(PeerNodes) orelse {error, {bad_peer_nodes, PeerNodes}},
         PeerInfo = [BootstrapNodeInfo | [site_info_fallback(I) || I <- PeerNodes, I =/= Node]],
         {ok, MemData} ?= classy_membership:mem_data_fallback(Local, Cluster, PeerInfo),
-        #{ site     => Site
-         , cluster  => Cluster
-         , mem_data => MemData
-         }
+        {ok, HelloCustomData} ?= fallback_hello_custom_data(Node),
+        maps:merge(
+          HelloCustomData,
+          #{ site     => Site
+           , cluster  => Cluster
+           , mem_data => MemData
+           })
       else
         undefined ->
           {error, invalid_target_node};
