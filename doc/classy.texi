@@ -50,6 +50,7 @@ The document was typeset with
   classy implements a standalone persistent table similar to mnesia @code{local_content} @code{disk_copies} table
   that can be used by third-party applications:
   @erlmodref{ref,classy_table}
+  Several tables can be backed up at one point in time with @erlfn{link,erlref,classy,backup,2}.
 
   @item @emph{Unique ID generation}:
   @erlmodref{ref,classy_uid}
@@ -162,7 +163,7 @@ The document was typeset with
 
   @enumerate
     @item Discovery method, such as @code{static}
-    @item Method-specific parameters
+    @item Method-specific parameters, passed to the strategy as a map
   @end enumerate
 
   New methods can be registered using @erlfn{ref,erlref,classy_discovery_strategy,hook,2} function.
@@ -185,6 +186,20 @@ The document was typeset with
 
     @example
     @{manual, []@}
+    @end example
+
+  @node Singleton
+  @section Singleton
+    ``Singleton'' strategy is a promise that the site never becomes a member of a multi-site cluster.
+    Like the ``Manual'' strategy, it disables automatic peer discovery.
+    Additionally, a join is refused when either the joining site or the site being joined uses this strategy:
+    @erlfn{ref,erlref,classy,join_node,2} returns @code{@{error, @{singleton_strategy, Node@}@}},
+    where @code{Node} is the site that uses the strategy.
+
+    Example configuration:
+
+    @example
+    @{singleton, []@}
     @end example
 
   @node Static
@@ -278,37 +293,39 @@ The document was typeset with
 
     @table @code
       @item server
-      Type: @code{[string()]} (Required).
+      Type: @code{[string() | binary()]} (Required).
 
-      List of etcd server addresses to connect to.
+      Non-empty list of the etcd endpoints,
+      for example @code{["http://127.0.0.1:2379"]}.
 
       @item prefix
-      Type: @code{string()} (Required).
+      Type: @code{string() | binary()} (Required).
 
-      Key prefix to use for service discovery.
+      Prefix added to etcd keys.
 
       @item version
       Type: @code{v2 | v3}, default: @code{v3}.
 
       Version of the etcd API to use.
+      The @code{v3} API is accessed through an etcd connection process,
+      that @code{classy_autocluster_sup} starts together with the autocluster process.
 
       @item ssl_options
       Type: @code{[proplists:property()]}, default: @code{[]}.
 
-      TLS options.
+      Property list with the TLS options of the connection to etcd.
       TLS is disabled when the list is empty,
       or when it contains @code{@{enable, false@}}.
 
       @item cluster_name
-      Type: @code{string()}.
+      Type: @code{string() | binary()}, default: @code{"ekkacl"}.
 
-      Cluster name used as a part of the etcd key path.
-      Only used by the @code{v2} API version.
+      Logical name of the cluster, used as a part of the etcd key by the @code{v2} API version.
 
       @item node_ttl
-      Type: @code{pos_integer()}.
+      Type: @code{pos_integer()}, default: @code{60}.
 
-      TTL of the etcd key holding the node information, in seconds.
+      Lifetime of the node key in seconds.
       Only used by the @code{v2} API version.
     @end table
 
@@ -490,6 +507,22 @@ The document was typeset with
       Consider cluster discovery complete when the intersection of the site sets specified by this parameter,
       with the local site subtracted,
       contains at least one item.
+
+  @section Backup
+    @defen{backup_timeout, @code{timeout()}, @code{30_000}}
+
+      @emph{Unit}: ms.
+
+      Time that one phase of @erlfn{link,erlref,classy,backup,2} may take.
+      The backup is aborted when a table server has not reported in after this time,
+      or when it has not dumped its table after this time.
+
+    @defen{backup_init_timeout, @code{timeout()}, @code{5_000}}
+
+      @emph{Unit}: ms.
+
+      Time that the backup coordinator waits for the backup request after it is started.
+      It stops when no request arrives.
 
 @node API Reference
 @chapter API Reference

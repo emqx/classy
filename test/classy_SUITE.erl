@@ -27,6 +27,12 @@
 
 -define(timetrap, 60_000).
 
+%% Value that the hooks of `t_130_hello_custom_data' try to put in the hello
+%% message in place of the mandatory entries:
+-define(OVERRIDE, <<"this value must never appear in the hello message">>).
+
+-define(INVALID_KEY, "the key must be an atom").
+
 %%================================================================================
 %% Tests
 %%================================================================================
@@ -582,7 +588,7 @@ t_050_pre_checks(_) ->
        #{cluster := Cluster2} = ?ON(S2, classy_node:hello()),
        %% Inject hooks:
        ?ON(S1, classy:pre_join(
-                 fun(_Cluster, _Remote, _Node, Intent) ->
+                 fun(_Cluster, _Remote, _Node, Intent, _Hello) ->
                      case Intent of
                        force -> ok;
                        _ -> {error, forbidden}
@@ -1352,6 +1358,112 @@ t_110_autocluster_ignore_known(_) ->
      , fun events_on_all_sites/1
      ]).
 
+%% A site with the `singleton' discovery strategy never becomes a member of a
+%% multi-site cluster: it does not join other sites, and other sites (their
+%% autocluster included) do not join it.
+t_120_singleton_strategy(_) ->
+  S1 = <<"s1">>,
+  S2 = <<"s2">>,
+  ?check_trace(
+     #{timetrap => ?timetrap},
+     begin
+       N1 = create_start_site(S1, #{}),
+       N2 = create_start_site(S2, #{}),
+       {ok, Cluster1} = ?ON(S1, classy:the_cluster()),
+       {ok, Cluster2} = ?ON(S2, classy:the_cluster()),
+       Singleton = {singleton, #{}},
+       Manual = {manual, #{}},
+       %% 1. A singleton site does not join another site, even when asked to:
+       ok = ?ON(S2, application:set_env(classy, discovery_strategy, Singleton)),
+       ?assert(?ON(S2, classy_discovery_strategy:is_singleton_strategy())),
+       ?assertNot(?ON(S1, classy_discovery_strategy:is_singleton_strategy())),
+       %% The site reports in the hello message whether it uses the strategy:
+       ?assertMatch(#{singleton_strategy := true}, ?ON(S2, classy_node:hello())),
+       ?assertMatch(#{singleton_strategy := false}, ?ON(S1, classy_node:hello())),
+       ?assertEqual({error, {singleton_strategy, N2}},
+                    ?ON(S2, classy:join_node(N1, join))),
+       %% 2. Other sites do not join a singleton site, even when asked to:
+       ok = ?ON(S2, application:set_env(classy, discovery_strategy, Manual)),
+       ok = ?ON(S1, application:set_env(classy, discovery_strategy, Singleton)),
+       ?assertEqual({error, {singleton_strategy, N1}},
+                    ?ON(S2, classy:join_node(N1, join))),
+       %% Nothing has changed:
+       ?assertSameSet([S1], ?ON(S1, classy:sites()), S1),
+       ?assertSameSet([S2], ?ON(S2, classy:sites()), S2),
+       ?assertEqual({ok, Cluster1}, ?ON(S1, classy:the_cluster())),
+       ?assertEqual({ok, Cluster2}, ?ON(S2, classy:the_cluster())),
+       %% 3. Autocluster of the other site does not join it either. Let a few
+       %% discovery intervals pass (CT sets it to 100):
+       Strategy = {static, #{seeds => [N1]}},
+       ok = ?ON(S2, application:set_env(classy, discovery_strategy, Strategy)),
+       ct:sleep(1000),
+       ?assertSameSet([S1], ?ON(S1, classy:sites()), S1),
+       ?assertSameSet([S2], ?ON(S2, classy:sites()), S2),
+       ?assert(?ON(S2, classy_autocluster:is_active())),
+       %% 4. Once the restriction is lifted, the same autocluster joins:
+       ok = ?ON(S1, application:set_env(classy, discovery_strategy, Strategy)),
+       ?block_until(#{?snk_kind := classy_member_join}),
+       ?retry(100, 10,
+              begin
+                ?assertSameSet([S1, S2], ?ON(S1, classy:sites()), S1),
+                ?assertSameSet([S1, S2], ?ON(S2, classy:sites()), S2)
+              end)
+     end,
+     [ fun classy_ct:no_unexpected_events/1
+     , fun events_on_all_sites/1
+     ]).
+
+%% Hooks registered with `classy:hello_custom_data/2' add entries to the hello
+%% message of the site. The entries cannot replace the mandatory ones. `pre_join'
+%% hooks receive the hello message of the remote site.
+t_130_hello_custom_data(_) ->
+  S1 = <<"s1">>,
+  S2 = <<"s2">>,
+  ?check_trace(
+     #{timetrap => ?timetrap},
+     begin
+       N1 = create_start_site(S1, #{}),
+       _N2 = create_start_site(S2, #{}),
+       {ok, Cluster1} = ?ON(S1, classy:the_cluster()),
+       %% 1. The hooks add entries to the hello message of the site. If several
+       %%    hooks return the same key, the hook with the highest priority wins:
+       _ = ?ON(S1, classy:hello_custom_data(fun ?MODULE:hello_custom_low/0, -1)),
+       _ = ?ON(S1, classy:hello_custom_data(fun ?MODULE:hello_custom/0, 0)),
+       ?assertMatch(#{site := S1, custom_key := 42}, ?ON(S1, classy_node:hello())),
+       %% 2. The hooks cannot replace the mandatory entries of the message, and
+       %%    an entry with a key that is not an atom is ignored:
+       _ = ?ON(S1, classy:hello_custom_data(fun ?MODULE:hello_override/0, 0)),
+       _ = ?ON(S1, classy:hello_custom_data(fun ?MODULE:hello_override_cluster/0, 0)),
+       _ = ?ON(S1, classy:hello_custom_data(fun ?MODULE:hello_override_mem_data/0, 0)),
+       _ = ?ON(S1, classy:hello_custom_data(fun ?MODULE:hello_invalid/0, 0)),
+       #{ site := S1, cluster := Cluster1, mem_data := MemData, custom_key := 42 } =
+         Hello = ?ON(S1, classy_node:hello()),
+       ?assertNotEqual(?OVERRIDE, MemData),
+       ?assertNot(maps:is_key(?INVALID_KEY, Hello)),
+       %% 3. `pre_join' hooks receive the hello message of the remote site:
+       _ = ?ON(S2, classy:pre_join(fun ?MODULE:pre_join_with_hello/5, 0)),
+       ok = ?ON(S2, classy:join_node(N1, join)),
+       #{ args := Args, hello := ReceivedHello } =
+         ?ON(S2, persistent_term:get({?MODULE, pre_join_with_hello})),
+       ?assertEqual({Cluster1, S1, N1, join}, Args),
+       ?assertMatch(#{ site := S1, cluster := Cluster1, mem_data := _
+                     , custom_key := 42, singleton_strategy := false },
+                    ReceivedHello),
+       %% The join was not prevented by the hook:
+       ?assertSameSet([S1, S2], ?ON(S1, classy:sites()), S1),
+       ?assertSameSet([S1, S2], ?ON(S2, classy:sites()), S2),
+       %% 4. Hooks that do not take the hello message are rejected:
+       ?assertEqual({error, function_clause},
+                    ?ON(S2, try classy:pre_join(fun ?MODULE:pre_join_old_signature/4, 0) of
+                              Ret -> Ret
+                          catch
+                              Class:Reason:_Stacktrace -> {Class, Reason}
+                          end))
+     end,
+     [ fun classy_ct:no_unexpected_events/1
+     , fun events_on_all_sites/1
+     ]).
+
 %% This testcase verifies that n_restarts counter increments every
 %% time when the site is started. It also verifies ID generation
 %% functions that depend on that counter.
@@ -1862,8 +1974,7 @@ t_411_commit_actions_after_restart(_) ->
        ct:sleep(1000),
        {ID, Nodes}
      end,
-     [ fun classy_ct:no_unexpected_events/1
-     , fun events_on_all_sites/1
+     [ fun events_on_all_sites/1
      , {"commit events",
         fun({_ID, [_N1, N2]}, Trace) ->
             ?assertMatch(
@@ -2801,6 +2912,39 @@ proper_printout(Fmt, Args) ->
 
 fuzz_node_name(Site) ->
   familiar:last_node({classy_test_fuzzer:familiar_cluster(), Site}).
+
+%% Hooks used by `t_130_hello_custom_data':
+
+hello_custom() ->
+  #{custom_key => 42}.
+
+hello_custom_low() ->
+  #{custom_key => low}.
+
+hello_override() ->
+  #{site => ?OVERRIDE}.
+
+hello_override_cluster() ->
+  #{cluster => ?OVERRIDE}.
+
+hello_override_mem_data() ->
+  #{mem_data => ?OVERRIDE}.
+
+hello_invalid() ->
+  #{?INVALID_KEY => 42}.
+
+pre_join_with_hello(Cluster, Remote, Node, Intent, Hello) ->
+  persistent_term:put(
+    {?MODULE, pre_join_with_hello},
+    #{ args => {Cluster, Remote, Node, Intent}
+     , hello => Hello
+     }),
+  ok.
+
+%% A hook with the signature that `classy:pre_join/2' had before the hello
+%% message was added to its arguments:
+pre_join_old_signature(_Cluster, _Remote, _Node, _Intent) ->
+  ok.
 
 join(Site, Target) ->
   join(Site, Target, 5_000, join, ?classy_rl_ready).

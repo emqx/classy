@@ -20,7 +20,16 @@ This module defines a behavior of discovery strategy.
 """.
 
 -export([hook/2]).
--export([get/0, discover/2, lock/2, unlock/2, register/2, unregister/2]).
+-export([ get/0
+        , is_singleton_strategy/0
+        , hello_custom_data/0
+        , pre_join/5
+        , discover/2
+        , lock/2
+        , unlock/2
+        , register/2
+        , unregister/2
+        ]).
 
 -export_type([options/0, t/0]).
 
@@ -32,7 +41,8 @@ This module defines a behavior of discovery strategy.
 
 -type t() :: {module(), options()}.
 
--type options() :: term().
+%% Strategy-specific parameters of the discovery_strategy configuration.
+-type options() :: map().
 
 -callback discover(options()) -> {ok, [node()]} | {error, term()}.
 
@@ -70,13 +80,61 @@ Read @ref{discovery_strategy} environment variable and decide which strategy to 
 """.
 -spec get() -> t() | undefined.
 get() ->
-  Conf = application:get_env(classy, discovery_strategy, {manual, []}),
+  Conf = get_conf(),
   case classy_hook:first_match(?hook, [Conf]) of
     {ok, Module} ->
       {_Method, Options} = Conf,
       {Module, Options};
     undefined ->
       undefined
+  end.
+
+-doc """
+Return @code{true} if @ref{discovery_strategy} is @code{singleton}.
+""".
+-spec is_singleton_strategy() -> boolean().
+is_singleton_strategy() ->
+  {Strategy, _Options} = get_conf(),
+  Strategy =:= singleton.
+
+-doc false.
+-spec get_conf() -> {atom(), options()}.
+get_conf() ->
+  application:get_env(classy, discovery_strategy, {manual, #{}}).
+
+-doc """
+A hook that reports in the hello message of the local site whether it uses the
+@code{singleton} strategy.
+
+It is registered as a @erlfn{ref,erlref,classy,hello_custom_data,2} hook.
+""".
+-spec hello_custom_data() -> #{singleton_strategy => boolean()}.
+hello_custom_data() ->
+  #{singleton_strategy => is_singleton_strategy()}.
+
+-doc """
+A hook that refuses joining a cluster when either side uses the @code{singleton} strategy.
+
+The strategy is a promise that the site never becomes a member of a multi-site cluster:
+the data of such a site may be impossible to replicate. Therefore the promise holds for
+manual joins and for the joins initiated by autocluster alike, and a remote site that
+keeps it cannot be joined either.
+
+The hook is registered as a @erlfn{ref,erlref,classy,pre_join,2} hook that takes the
+hello message of the remote site, where the remote site reports whether it uses the
+strategy. A remote site that runs a version of classy that does not report it is not
+treated as a singleton.
+""".
+-spec pre_join(classy:cluster_id(), classy:site(), node(), classy:join_intent(), classy:hello()) ->
+        ok | {error, _}.
+pre_join(_Cluster, _Remote, Node, _Intent, Hello) ->
+  case {is_singleton_strategy(), maps:get(singleton_strategy, Hello, false)} of
+    {true, _} ->
+      {error, {singleton_strategy, node()}};
+    {_, true} ->
+      {error, {singleton_strategy, Node}};
+    _ ->
+      ok
   end.
 
 %%================================================================================

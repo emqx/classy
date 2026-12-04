@@ -178,7 +178,9 @@ terminate(Reason, _S) ->
 
 handle_discover(S0) ->
   S = S0#s{t = undefined},
-  is_singleton() andalso discover_and_join(),
+  %% A site with the singleton strategy never joins a cluster:
+  classy_discovery_strategy:is_singleton_strategy() orelse
+    (is_singleton() andalso discover_and_join()),
   wakeup(S).
 
 -spec discover_and_join() -> ok | ignore | {error, _}.
@@ -201,7 +203,7 @@ discover_and_join() ->
           end)
     end).
 
--spec with_lock(module(), list(), fun(() -> Ret)) -> Ret | ignore | {error, _}.
+-spec with_lock(module(), classy_discovery_strategy:options(), fun(() -> Ret)) -> Ret | ignore | {error, _}.
 with_lock(Mod, Options, Fun) ->
   case classy_discovery_strategy:lock(Mod, Options) of
     ok ->
@@ -214,7 +216,7 @@ with_lock(Mod, Options, Fun) ->
       Other
   end.
 
--spec discover(module(), list()) -> {ok, [candidate()]} | ignore.
+-spec discover(module(), classy_discovery_strategy:options()) -> {ok, [candidate()]} | ignore.
 discover(Mod, Options) ->
   Res = ?tp_span(debug, classy_autocluster_discover,
                  #{ mod => Mod

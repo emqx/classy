@@ -45,6 +45,7 @@ See also:
         , node_sets/0
         , stop_system/0
         , stop_system/1
+        , backup/2
         ]).
 
 -export([ on_node_init/2
@@ -58,6 +59,7 @@ See also:
         , on_peer_restart/2
         , on_node_classify/2
         , pre_join/2
+        , hello_custom_data/2
         , post_join/2
         , pre_kick/2
         , on_kick_decided/2
@@ -80,6 +82,7 @@ See also:
 
              , join_intent/0
              , kick_intent/0
+             , hello/0
 
              , peer_info/0
              , info/0
@@ -149,6 +152,19 @@ When join is triggered by autocluster.
 @end itemize
 """.
 -type join_intent() :: term().
+
+-doc """
+Hello message of a site:
+the information that the joinee returns to the joiner during the cluster handshake.
+
+Apart from the mandatory entries, it contains the data added by
+@erlfn{ref,erlref,classy,hello_custom_data,2} hooks.
+""".
+-type hello() :: #{ site     := site()
+                  , cluster  := cluster_id()
+                  , mem_data := term()
+                  , atom()   => term()
+                  }.
 
 -doc """
 Kick intent is an arbitrary term passed to @erlfn{ref,erlref,classy,pre_kick,2}, @erlfn{ref,erlref,classy,on_kick_decided,2} and @erlfn{ref,erlref,classy,on_leave,2} hooks.
@@ -623,6 +639,80 @@ fault_tolerance(N) ->
   N - quorum(N).
 
 %%--------------------------------------------------------------------------------
+%% Backup
+%%--------------------------------------------------------------------------------
+
+-doc """
+Back up classy tables into the directory @code{Dir}.
+
+One file is created in @code{Dir} for each table of @code{Tables}.
+It is named after the table,
+and it has the format of a compacted WAL of the table,
+so the table can be restored from it:
+copy the file into @ref{table_dir} while the table is closed.
+The backup contains everything that is in the table,
+including the records that are not flushed to the WAL yet.
+
+@strong{The tables are captured together.}
+No table of @code{Tables} is modified while the backup is in progress:
+each operation that modifies a table waits until all the tables are dumped,
+and so does the process that made it.
+Lookups and selects do not wait.
+Each table is captured at the moment its server receives the backup request.
+Therefore the backup takes as long as the slowest table needs to dump its data,
+and all the tables of @code{Tables} stay unavailable for modifications that long.
+
+Only one backup can run at a time.
+An empty list of tables is accepted.
+
+When the backup fails, the files that have already been created are not removed.
+Do not restore tables from @code{Dir} unless this function returned @code{@{ok, Dir@}}.
+In every case the tables keep working.
+
+@itemize
+@item @code{@{ok, Dir@}}
+
+@item @code{@{error, @{badarg, [Dir, Tables]@}@}}:
+an argument has a wrong type.
+
+@item @code{@{error, @{noproc, Tab@}@}}:
+a table from @code{Tables} has no server.
+No table was touched.
+
+@item @code{@{error, @{cannot_create_backup_dir, Dir, Reason@}@}}:
+the backup directory cannot be created.
+No table was touched.
+
+@item @code{@{error, backup_in_progress@}}:
+another backup is running.
+
+@item @code{@{error, timeout@}}:
+a table server did not report in, or did not dump its table, within @ref{backup_timeout}.
+
+@item @code{@{error, @{table_down, Tab, Reason@}@}}:
+the server of a table died during the backup.
+
+@item @code{@{error, @{backup_failed, Tab, Class, Reason@}@}}:
+the server of a table failed to dump it.
+
+@item @code{@{error, backup_coordinator_unavailable@}}:
+the backup coordinator could not be started,
+or it stopped before it could accept the request three times in a row.
+The usual cause is that the classy system is not running.
+
+@end itemize
+""".
+-spec backup(file:filename(), [classy_table:tab()]) -> {ok, file:filename()} | {error, _}.
+backup(Dir, Tables) ->
+  maybe
+    true ?= is_list(Dir) orelse is_binary(Dir) orelse {error, {badarg, [Dir, Tables]}},
+    true ?= is_list(Tables) orelse {error, {badarg, [Dir, Tables]}},
+    false ?= classy_backup_coordinator:is_active() andalso {error, backup_is_already_in_progress},
+    {ok, Coordinator} ?= classy_backup_coordinator:start(),
+    classy_backup_coordinator:backup(Coordinator, Dir, Tables)
+  end.
+
+%%--------------------------------------------------------------------------------
 %% Hooks
 %%--------------------------------------------------------------------------------
 
@@ -752,16 +842,35 @@ on_node_classify(Hook, Prio) ->
 -doc """
 Register a hook that is executed before the local node joins a different cluster.
 
+The hook receives the ID of the cluster, the ID of the remote site, the node name, the
+join intent, and the hello message of the remote site. The message carries the data that
+the remote site reports about itself, see
+@erlfn{ref,erlref,classy,hello_custom_data,2}.
+
 WARNING: this hook should not have side effects.
 It should only check if it is ok to join.
 """.
 -spec pre_join(
-        fun((cluster_id(), Remote, node(), join_intent()) -> ok | {error, _}),
+        fun((cluster_id(), site(), node(), join_intent(), hello()) -> ok | {error, _}),
         classy_hook:conf()
-       ) -> classy_hook:hook()
-  when Remote :: site().
-pre_join(Hook, Prio) ->
+       ) -> classy_hook:hook().
+pre_join(Hook, Prio) when is_function(Hook, 5) ->
   classy_hook:insert(?on_pre_join, Hook, Prio).
+
+-doc """
+Register a hook that adds an entry to the hello message of the local site.
+
+The hook takes no arguments and returns @code{@{Key, Value@}}.
+It runs every time the hello message is created, so it must be cheap.
+If several hooks return the same key, the hook with the highest priority wins.
+
+The entry is ignored when @code{Key} is not an atom, or when it is one of the mandatory
+entries of the message: @code{site}, @code{cluster}, @code{mem_data}.
+They describe the site as it is, and cannot be overridden.
+""".
+-spec hello_custom_data(fun(() -> #{atom() => term()}), classy_hook:conf()) -> classy_hook:hook().
+hello_custom_data(Hook, Prio) when is_function(Hook, 0) ->
+  classy_hook:insert(?on_hello_custom_data, Hook, Prio).
 
 -doc """
 Register a hook that is executed after the local site joins a cluster.

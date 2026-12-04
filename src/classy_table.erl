@@ -36,6 +36,14 @@ classy_table:write(Tab, foo, 3),
 
 are rather inefficient.
 
+@section Backup
+
+@erlfn{ref,erlref,classy,backup,2} dumps one or more tables into a directory,
+so that they are captured at the same time.
+Each table goes into a file with the format of a compacted WAL,
+and the table can be restored from it:
+copy the file into @ref{table_dir} while the table is closed.
+
 @section Limitations
 
 @itemize
@@ -92,6 +100,8 @@ They must not contain any sort of heavy or long-running tasks.
         , lookup/2
         , select/2
         , update_counter/3
+          %% Backup:
+        , begin_backup/2
           %% For debugging:
         , dump_wal/1
         , dump_wal/2
@@ -107,7 +117,7 @@ They must not contain any sort of heavy or long-running tasks.
         ]).
 
 %% internal exports:
--export([start_link/2]).
+-export([start_link/2, whereis/1]).
 
 -export_type([tab/0, rec/0, options/0, on_update_op/0, on_update_callback/0, atomic_op/1]).
 
@@ -203,6 +213,9 @@ All classy tables contain key-value data wrapped in @code{#classy_kv} record.
 -record(call_force_compaction, {}).
 -record(call_drop, {}).
 -record(call_clear, {}).
+
+%% Backup request sent by `classy_backup_coordinator':
+-record(cast_begin_backup, {coordinator :: pid()}).
 
 %%   Markers inserted at beginning and end of flush, meant to prevent restoration of aborted flush:
 -define(flush_begin(I), {f, 0, I}).
@@ -523,14 +536,34 @@ dump_wal(Dir, Tab) ->
     {ok, L}
   end.
 
+
 %%================================================================================
 %% Internal exports
 %%================================================================================
 
 -doc false.
+-spec whereis(tab()) -> pid() | undefined.
+whereis(Tab) ->
+  gproc:where(?name(Tab)).
+
+-doc false.
 -spec start_link(tab(), options()) -> {ok, pid()}.
 start_link(Tab, Options) ->
   gen_server:start_link(?via(Tab), ?MODULE, [Tab, Options], []).
+
+%% Begin the backup of the table, coordinated by @erlfn{ref,erlref,classy,backup,2}.
+%%
+%% It is an asynchronous request: the table server reports to the coordinator
+%% @code{Coordinator} and waits until all the tables of the backup have reported in.
+%% Then it dumps the table into the backup directory and waits until all the tables
+%% are dumped.
+%%
+%% While the table server waits, the operations that modify the table wait too.
+%% So the backup contains the table as it was when the server received the request.
+-doc false.
+-spec begin_backup(pid(), pid()) -> ok.
+begin_backup(TableServer, Coordinator) ->
+  gen_server:cast(TableServer, #cast_begin_backup{coordinator = Coordinator}).
 
 %%================================================================================
 %% behavior callbacks
@@ -620,6 +653,8 @@ handle_call(Call, From, S) ->
   {reply, {error, unknown_call}, S}.
 
 -doc false.
+handle_cast(#cast_begin_backup{coordinator = Coordinator}, S) ->
+  handle_backup(Coordinator, S);
 handle_cast(Cast, S) ->
   ?tp(warning, ?classy_unknown_event,
       #{ kind => cast
@@ -810,6 +845,10 @@ replay_wal_chunk(Op, {S, RS0 = #restore_state{marker = Marker, ops = OpsAcc}}) -
 
 -spec log_name(s(), string()) -> file:filename().
 log_name(#s{name = Name, dir = Dir}, Suffix) ->
+  log_name(Dir, Name, Suffix).
+
+-spec log_name(file:filename(), tab(), string()) -> file:filename().
+log_name(Dir, Name, Suffix) ->
   FN = atom_to_list(Name) ++ Suffix,
   filename:join(Dir, FN).
 
@@ -1065,6 +1104,64 @@ handle_drop(From, S = #s{ets = Ets, log = Log}) ->
   file:delete(log_name(S, "")),
   gen_server:reply(From, ok),
   undefined.
+
+%% The table server reports to the coordinator and waits until all the tables
+%% of the backup have reported in. Then it dumps the table and waits until all
+%% the tables are dumped. If the backup is aborted, the coordinator replies
+%% with an error, or it is already dead. In both cases the table server
+%% proceeds as usual.
+-spec handle_backup(pid(), s()) -> {noreply, s()}.
+handle_backup(Coordinator, S = #s{name = Tab}) ->
+  maybe
+    {ok, Dir} ?= classy_backup_coordinator:begin_backup(Coordinator, Tab),
+    Result = do_backup(Dir, S),
+    ok ?= classy_backup_coordinator:backup_complete(Coordinator, Tab, Result)
+  else
+    Error ->
+      ?tp(warning, ?classy_backup_table_aborted,
+          #{ table => Tab
+           , reason => Error
+           })
+  end,
+  {noreply, S}.
+
+%% Dump the table into a WAL file in the backup directory.
+%% The file has the format of a compacted WAL of the table,
+%% so the table can be restored from it.
+-spec do_backup(file:filename(), s()) -> ok | {error, _}.
+do_backup(Dir, #s{name = Tab, ets = ETS, wal_version = Vsn} = S) ->
+  File = log_name(Dir, Tab, ""),
+  try
+    %% Verify that the backup is outside of the normal directory:
+    filename:dirname(File) =:= filename:dirname(log_name(S, "")) andalso
+      throw({unsafe_backup_dir, Dir}),
+    %% An older backup of the table must not be appended to:
+    case file:delete(File) of
+      ok -> ok;
+      {error, enoent} -> ok;
+      {error, DelErr} -> throw({cannot_delete_old_backup, File, DelErr})
+    end,
+    {ok, Log} = open_log(File, read_write),
+    try
+      ok = do_write_log(Log, [?vsn(Vsn), ?flush_begin(0)]),
+      %% NOTE: vsn doesn't increment size:
+      _ = dump_ets(Log, 0, ets:match(ETS, '$1', batch_size())),
+      ok = do_write_log(Log, [?flush_end(0)])
+    after
+      close_log(Log)
+    end
+  catch
+    throw:Err ->
+      {error, Err};
+    EC:Err:Stack ->
+      ?tp(error, ?classy_table_anomaly,
+          #{ type  => failed_backup
+           , EC    => Err
+           , stack => Stack
+           , table => Tab
+           }),
+      {error, {backup_failed, Tab, EC, Err}}
+  end.
 
 with_compaction(From, Reply, S0) ->
   case maybe_compact(S0) of

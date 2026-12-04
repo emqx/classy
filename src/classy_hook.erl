@@ -92,6 +92,10 @@ init() ->
   classy_discovery_etcd:install_dispatch_hook(),
   %% Prevent autocluster from re-joining old clusters:
   classy:pre_autocluster(fun classy_autocluster:filter_known/2, ?max_hook_prio),
+  %% Refuse joining a cluster when either side uses the singleton strategy:
+  classy:pre_join(fun classy_discovery_strategy:pre_join/5, ?max_hook_prio),
+  %% Report in the hello message whether the site uses the singleton strategy:
+  classy:hello_custom_data(fun classy_discovery_strategy:hello_custom_data/0, 0),
   %% Restore aborted votes at the end of transition to the `cluster' RL:
   classy:on_run_level(fun classy_vote:on_run_level/2, #{prio => ?min_hook_prio + 1, timeout => infinity}),
   %% Fallback:

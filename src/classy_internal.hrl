@@ -39,6 +39,7 @@
 -define(on_pre_autoclean, on_pre_autoclean).
 -define(on_pre_autocluster, on_pre_autocluster).
 -define(on_enrich_site_info, on_enrich_site_info).
+-define(on_hello_custom_data, on_hello_custom_data).
 -define(on_peer_liveness_change, on_peer_liveness_change).
 -define(on_peer_restart, on_peer_restart).
 -define(on_peer_node_change, on_peer_node_change).
@@ -78,6 +79,11 @@
 -define(classy_vote_part_flow_complete, classy_vote_part_flow_complete).
 -define(classy_vote_coord_early_abort, classy_vote_coord_early_abort).
 -define(classy_vote_coord_flow_complete, classy_vote_coord_flow_complete).
+
+-define(classy_backup_coord_started, classy_backup_coord_started).
+-define(classy_backup_coord_complete, classy_backup_coord_complete).
+-define(classy_backup_coord_aborted, classy_backup_coord_aborted).
+-define(classy_backup_table_aborted, classy_backup_table_aborted).
 
 %% Site information:
 -define(site_info, classy_site_status_tab).

@@ -16,7 +16,7 @@ conf() ->
         }
    , deps =>
        #{ git =>
-            [ #{id => hackney,    repo => "https://github.com/emqx/hackney.git",      ref => {tag,"1.18.1-1"}}
+            [ #{id => hackney,    repo => "https://github.com/emqx/hackney.git",      ref => {tag,"1.24.1-emqx3"}}
             , #{id => eetcd,      repo => "https://github.com/zhongwencool/eetcd",    ref => {tag,"v0.6.0"}}
             , #{id => optvar,     repo => "https://github.com/emqx/optvar",           ref => {tag,"1.0.5"}}
             , #{id => snabbkaffe, repo => "https://github.com/kafka4beam/snabbkaffe", ref => {tag,"1.0.10"}}

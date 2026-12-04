@@ -96,10 +96,7 @@ Management of the local site and node.
         }).
 
 %% Value returned by hello method:
--type bootstrap_info() :: #{ site     := classy:site()
-                           , cluster  := classy:cluster_id()
-                           , mem_data := classy_membership:sync_data()
-                           }.
+-type bootstrap_info() :: classy:hello().
 
 %%================================================================================
 %% API functions
@@ -471,10 +468,14 @@ hello() ->
     {ok, Cluster} ?= the_cluster(),
     {ok, Site} ?= the_site(),
     {ok, MemData} ?= classy_membership:get_data(Cluster, Site, 0, 0),
-    #{ site => Site
-     , cluster => Cluster
-     , mem_data => MemData
-     }
+    %% The mandatory entries of the message cannot be overridden by the
+    %% custom data, therefore the custom data is the first argument of the
+    %% merge:
+    maps:merge(custom_hello_data(),
+               #{ site => Site
+                , cluster => Cluster
+                , mem_data => MemData
+                })
   else
     undefined ->
       {error, not_in_cluster};
@@ -483,6 +484,16 @@ hello() ->
     Err ->
       Err
   end.
+
+-doc false.
+-spec custom_hello_data() -> #{atom() => term()}.
+custom_hello_data() ->
+  maps:filter(
+    fun(K, _) -> is_atom(K) end,
+    lists:foldl(
+      fun maps:merge/2,
+      #{},
+      classy_hook:map(?on_hello_custom_data, []))).
 
 -doc false.
 on_ptab_update(_, Op) ->
@@ -599,7 +610,7 @@ verify_hello(Node, ExpectedCluster, Intent) ->
     true ?= ExpectedCluster =:= any orelse
             Cluster =:= ExpectedCluster orelse
             {error, {cluster_changed, #{ExpectedCluster => Cluster}}},
-    ok ?= classy_hook:all(?on_pre_join, [Cluster, Remote, Node, Intent]),
+    ok ?= classy_hook:all(?on_pre_join, [Cluster, Remote, Node, Intent, Hello]),
     Hello
   end.
 
