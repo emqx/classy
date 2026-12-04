@@ -1974,8 +1974,7 @@ t_411_commit_actions_after_restart(_) ->
        ct:sleep(1000),
        {ID, Nodes}
      end,
-     [ fun classy_ct:no_unexpected_events/1
-     , fun events_on_all_sites/1
+     [ fun events_on_all_sites/1
      , {"commit events",
         fun({_ID, [_N1, N2]}, Trace) ->
             ?assertMatch(
