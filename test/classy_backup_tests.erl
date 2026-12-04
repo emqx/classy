@@ -284,8 +284,8 @@ backup_table_down_test() ->
        ?assertEqual(ok, classy_table:open(T2, #{})),
        Pid2 = classy_table:whereis(T2),
        TestSelf = self(),
-       spawn(fun() -> TestSelf ! {backup, classy:backup(Dir, [T1, T2])} end),
        {ok, Sub} = snabbkaffe:subscribe(?match_event(#{?snk_kind := ?classy_backup_coord_started}), 3_000),
+       spawn(fun() -> TestSelf ! {backup, classy:backup(Dir, [T1, T2])} end),
        {ok, _} = snabbkaffe:receive_events(Sub),
        exit(Pid2, kill),
        receive
@@ -295,7 +295,7 @@ backup_table_down_test() ->
        assert_coordinator_stopped(),
        ?assertEqual(ok, classy_table:write(T1, a, 1)),
        %% The supervisor has restarted the table:
-       ?assertEqual(ok, classy_table:is_ready(T2, 2_000)),
+       ?retry(10, 10, ?assertEqual(ok, classy_table:is_ready(T2, 2_000))),
        ?assertEqual(ok, classy_table:write(T2, b, 2))
      after
        cleanup(Clean)
