@@ -11,6 +11,10 @@
 %%
 %% @itemize
 %% @item
+%% @strong{Idle.}
+%% No backup is running.
+%%
+%% @item
 %% @strong{Preparing.}
 %% The coordinator checks that the servers of all tables are alive, monitors them,
 %% and asks each of them to begin the backup.
@@ -37,9 +41,7 @@
 -behavior(gen_statem).
 
 %% API:
--export([ start/0
-        , is_active/0
-        , backup/3
+-export([ backup/2
         , begin_backup/2
         , backup_complete/3
         ]).
@@ -53,7 +55,10 @@
 -include_lib("snabbkaffe/include/trace.hrl").
 -include("classy_internal.hrl").
 
--type state() :: wait_init | preparing | collecting.
+-record(s_idle, {}).
+-record(s_preparing, {}).
+-record(s_collecting, {}).
+-type state() :: #s_idle{} | #s_preparing{} | #s_collecting{}.
 
 -record(call_backup,
         { dir :: file:filename()
@@ -66,16 +71,16 @@
         }).
 
 -record(d,
-        { dir            :: file:filename()      %% Backup directory
-        , tables         :: [classy_table:tab()] %% All tables of the backup
-        , from           :: gen_statem:from()    %% The initiator of the backup
-        , pending        :: [classy_table:tab()] %% Tables that have not reported in the current phase
-        , replies  = []  :: [gen_statem:from()]  %% Table servers waiting for a reply
-        , monitors = #{} :: #{reference() => classy_table:tab()}
-        , started        :: non_neg_integer()    %% Monotonic time, in milliseconds
+        { dir            :: file:filename()                      %% Backup directory
+        , tables         :: [{classy_table:tab(), pid()}]        %% All tables involved in the backup
+        , from           :: gen_statem:from()                    %% The initiator of the backup
+        , pending        :: [classy_table:tab()]                 %% Tables that have not reported in the current phase
+        , replies  = []  :: [gen_statem:from()]                  %% Table servers waiting for a reply
+        , monitors = #{} :: #{reference() => classy_table:tab()} %%
+        , started        :: non_neg_integer()                    %% Monotonic time, in milliseconds
         , reserved = []
         }).
--type d() :: #d{}.
+-type d() :: #d{} | undefined.
 
 -define(SERVER, ?MODULE).
 -define(timeout, backup_timeout).
@@ -85,29 +90,10 @@
 %%================================================================================
 
 -doc false.
--spec start() -> {ok, pid()} | {error, _}.
-start() ->
-  try classy_sup:ensure_dynamic_child(classy_backup_coordinator:child_spec()) of
-    {ok, Pid} ->
-      {ok, Pid};
-    {error, _} = Err ->
-      Err
-  catch
-    exit:_ ->
-      %% The dynamic supervisor is not running: the classy system is not started
-      {error, backup_coordinator_unavailable}
-  end.
-
--doc false.
--spec is_active() -> boolean().
-is_active() ->
-  is_pid(whereis(?SERVER)).
-
--doc false.
 %% Initiate the backup. This function blocks until the backup is done.
--spec backup(pid(), file:filename(), [classy_table:tab()]) -> {ok, file:filename()} | {error, _}.
-backup(Coordinator, Dir, Tables) ->
-  try gen_statem:call(Coordinator, #call_backup{dir = Dir, tables = Tables}, infinity)
+-spec backup(file:filename(), [classy_table:tab()]) -> {ok, file:filename()} | {error, _}.
+backup(Dir, Tables) ->
+  try gen_statem:call(?SERVER, #call_backup{dir = Dir, tables = Tables}, infinity)
   catch
     exit:{Reason,_} ->
       {error, {aborted, Reason}};
@@ -182,39 +168,34 @@ callback_mode() ->
   [handle_event_function, state_enter].
 
 init([]) ->
-  %% The initiator spawns the coordinator before it calls it:
-  {ok, wait_init, undefined, [{state_timeout, init_timeout(), ?timeout}]}.
+  {ok, #s_idle{}, undefined, []}.
 
-%% wait_init
-handle_event(enter, _Old, wait_init, _Data) ->
+%% idle
+handle_event(enter, _Old, #s_idle{}, _Data) ->
   keep_state_and_data;
-handle_event({call, From}, #call_backup{dir = Dir, tables = Tables}, wait_init, undefined) ->
-  handle_init(From, Dir, Tables);
-handle_event(state_timeout, ?timeout, wait_init, _Data) ->
-  %% The initiator did not start the backup, e.g. it died right after
-  %% spawning the coordinator:
-  {stop, normal};
+handle_event({call, From}, #call_backup{dir = Dir, tables = Tables}, #s_idle{}, _D) ->
+  handle_backup(From, Dir, Tables);
 %% preparing
-handle_event(enter, _Old, preparing, #d{tables = [], from = From, dir = Dir}) ->
-  %% Nothing to back up:
-  reply_and_stop(From, {ok, Dir});
-handle_event(enter, _Old, preparing, D) ->
+handle_event(enter, _Old, #s_preparing{}, D) ->
   enter_preparing(D);
-handle_event({call, From}, #call_begin_backup{tab = Tab}, preparing, D) ->
+handle_event({call, From}, #call_begin_backup{tab = Tab}, #s_preparing{}, D) ->
   handle_begin_backup(From, Tab, D);
-handle_event(state_timeout, ?timeout, preparing, D) ->
+handle_event(state_timeout, ?timeout, #s_preparing{}, D) ->
   abort(D, timeout);
-handle_event(info, {'DOWN', MRef, process, _Pid, Reason}, preparing, D) ->
+handle_event(info, {'DOWN', MRef, process, _Pid, Reason}, #s_preparing{}, D) ->
   table_down(MRef, Reason, D);
 %% collecting
-handle_event(enter, _Old, collecting, _Data) ->
+handle_event(enter, _Old, #s_collecting{}, _Data) ->
   keep_state_and_data;
-handle_event({call, From}, #call_backup_complete{tab = Tab, result = Result}, collecting, D) ->
+handle_event({call, From}, #call_backup_complete{tab = Tab, result = Result}, #s_collecting{}, D) ->
   handle_backup_complete(From, Tab, Result, D);
-handle_event(state_timeout, ?timeout, collecting, D) ->
+handle_event(state_timeout, ?timeout, #s_collecting{}, D) ->
   abort(D, timeout);
-handle_event(info, {'DOWN', MRef, process, _Pid, Reason}, collecting, D) ->
+handle_event(info, {'DOWN', MRef, process, _Pid, Reason}, #s_collecting{}, D) ->
   table_down(MRef, Reason, D);
+%% Backup is running:
+handle_event({call, _}, #call_backup{}, _S, _D) ->
+  {keep_state_and_data, postpone};
 %% common
 handle_event({call, From}, Call, State, _Data) ->
   ?tp(warning, ?classy_unknown_event,
@@ -246,45 +227,48 @@ terminate(Reason, State, _Data) ->
 %% Internal functions
 %%================================================================================
 
-handle_init(From, Dir0, Tables0) ->
+handle_backup(From, _, []) ->
+  %% Nothing to backup:
+  {keep_state_and_data, {reply, From, {error, nothing_to_backup}}};
+handle_backup(From, Dir0, Tables0) ->
   Dir = classy_lib:ensure_list(Dir0),
   %% Duplicates are removed, otherwise a table would be asked twice:
   Tables = lists:usort(Tables0),
-  case ensure_dir(Dir) of
-    ok ->
-      D = #d{ dir = Dir
-            , tables = Tables
-            , from = From
-            , pending = Tables
-            , started = erlang:monotonic_time(millisecond)
-            },
-      {next_state, preparing, D};
-    {error, _} = Err ->
-      reply_and_stop(From, Err)
+  maybe
+    {ok, TPids} ?= table_pids(Tables),
+    ok ?= ensure_dir(Dir),
+    Monitors = maps:from_list([monitor_table(Tab, Pid) || {Tab, Pid} <- TPids]),
+    D = #d{ dir        = Dir
+          , tables     = TPids
+          , from       = From
+          , pending    = Tables
+          , started    = erlang:monotonic_time(millisecond)
+          , monitors   = Monitors
+          },
+    {next_state, #s_preparing{}, D}
+  else
+    Reply ->
+      {keep_state_and_data, {reply, From, Reply}}
   end.
 
-enter_preparing(#d{tables = Tables, dir = Dir} = D) ->
-  case table_pids(Tables) of
-    {ok, TPids} ->
-      Monitors = maps:from_list([monitor_table(Tab, Pid) || {Tab, Pid} <- TPids]),
-      _ = [classy_table:begin_backup(Pid, self()) || {_Tab, Pid} <- TPids],
-      ?tp(info, ?classy_backup_coord_started, #{ dir => Dir, tables => Tables }),
-      {keep_state, D#d{monitors = Monitors}, [{state_timeout, timeout(), ?timeout}]};
-    {error, Reason} ->
-      %% No table server has been asked to do anything yet:
-      abort(D, Reason)
-  end.
+enter_preparing(#d{tables = Tables, dir = Dir}) ->
+  ?tp(info, ?classy_backup_started,
+      #{ dir    => Dir
+       , tables => plain_tables(Tables)
+       }),
+  _ = [classy_table:begin_backup(Pid, self()) || {_Tab, Pid} <- Tables],
+  {keep_state_and_data, [{state_timeout, timeout(), ?timeout}]}.
 
 handle_begin_backup(From, Tab, D) ->
   case take_pending(Tab, From, D) of
     {ok, D1 = #d{pending = []}} ->
       %% All table servers are waiting, so no table is being modified.
       %% Release them: now each of them can dump its data:
-      D2 = D1#d{pending = D1#d.tables, replies = []},
+      D2 = D1#d{pending = plain_tables(D1#d.tables), replies = []},
       Actions =
-        [ {reply, R, {ok, D1#d.dir}} || R <- D1#d.replies ]
-        ++ [{state_timeout, timeout(), ?timeout}],
-      {next_state, collecting, D2, Actions};
+        [{state_timeout, timeout(), ?timeout}] ++
+        [{reply, R, {ok, D1#d.dir}} || R <- D1#d.replies],
+      {next_state, #s_collecting{}, D2, Actions};
     {ok, D1} ->
       {keep_state, D1};
     false ->
@@ -296,13 +280,12 @@ handle_backup_complete(From, Tab, ok, D) ->
   case take_pending(Tab, From, D) of
     {ok, D1 = #d{pending = [], replies = Replies, from = FromInit, dir = Dir}} ->
       ?tp(info, ?classy_backup_coord_complete,
-          #{ dir => Dir
-           , tables => D1#d.tables
+          #{ dir      => Dir
+           , tables   => plain_tables(D1#d.tables)
            , duration => erlang:monotonic_time(millisecond) - D1#d.started
            }),
       reply_all(Replies, ok),
-      gen_statem:reply(FromInit, {ok, Dir}),
-      {stop, normal};
+      finish_backup(FromInit, {ok, Dir}, D);
     {ok, D1} ->
       {keep_state, D1};
     false ->
@@ -319,21 +302,22 @@ handle_backup_complete(From, _Tab, {error, Reason}, #d{replies = Replies} = D) -
 -spec abort(d(), _Reason) -> gen_statem:event_handler_result(state(), d()).
 abort(D = #d{replies = Replies, from = From}, Reason) ->
   ?tp(warning, ?classy_backup_coord_aborted,
-      #{ dir => D#d.dir
-       , tables => D#d.tables
+      #{ dir     => D#d.dir
+       , tables  => D#d.tables
        , pending => D#d.pending
-       , reason => Reason
+       , reason  => Reason
        }),
   Err = {error, Reason},
   reply_all(Replies, Err),
-  reply_and_stop(From, Err).
+  finish_backup(From, Err, D).
 
 %% Reply actions are not performed by a `stop' result of a gen_statem
 %% callback, so the replies are sent explicitly before the coordinator stops.
--spec reply_and_stop(gen_statem:from(), term()) -> gen_statem:event_handler_result(state(), d()).
-reply_and_stop(From, Reply) ->
+-spec finish_backup(gen_statem:from(), term(), d()) -> gen_statem:event_handler_result(state(), d()).
+finish_backup(From, Reply, #d{monitors = Monitors}) ->
   gen_statem:reply(From, Reply),
-  {stop, normal}.
+  _ = [demonitor(MRef, [flush]) || MRef := _ <- Monitors],
+  {next_state, #s_idle{}, undefined}.
 
 -spec reply_all([gen_statem:from()], term()) -> ok.
 reply_all(Replies, Reply) ->
@@ -371,7 +355,7 @@ table_pids(Tables) ->
   table_pids(Tables, []).
 
 table_pids([], Acc) ->
-  {ok, Acc};
+  {ok, lists:reverse(Acc)};
 table_pids([Tab | Rest], Acc) ->
   case classy_table:whereis(Tab) of
     Pid when is_pid(Pid) ->
@@ -389,8 +373,9 @@ ensure_dir(Dir) ->
       {error, {cannot_create_backup_dir, Dir, Reason}}
   end.
 
+-spec plain_tables([{classy_table:tab(), pid()}]) -> [classy_table:tab()].
+plain_tables(L) ->
+  [I || {I, _} <- L].
+
 timeout() ->
   application:get_env(classy, backup_timeout, 30_000).
-
-init_timeout() ->
-  application:get_env(classy, backup_init_timeout, 5_000).
