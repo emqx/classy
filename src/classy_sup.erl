@@ -264,7 +264,7 @@ init(#membership_sup{}) ->
 init(#dynamic_sup{}) ->
   %% Supervisor for processes that start and stop in the runtime.
   SupFlags = #{ strategy  => one_for_one
-              , intensity => 10
+              , intensity => 1000
               , period    => 10
               },
   NodeMonitor = #{ id       => node_monitor
@@ -273,7 +273,13 @@ init(#dynamic_sup{}) ->
                  , restart  => permanent
                  , type     => worker
                  },
-  {ok, {SupFlags, [NodeMonitor]}};
+  Backup = #{ id       => backup_coordinator
+            , start    => {classy_backup_coordinator, start_link, []}
+            , shutdown => 5_000
+            , restart  => permanent
+            , type     => worker
+            },
+  {ok, {SupFlags, [NodeMonitor, Backup]}};
 init(#vote_sup{type = coordinators}) ->
   %% Note: since both coordinator and participant workers deal with
   %% persistent data, recovery via restart by the supervisor is too

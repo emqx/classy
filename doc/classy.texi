@@ -517,13 +517,6 @@ The document was typeset with
       The backup is aborted when a table server has not reported in after this time,
       or when it has not dumped its table after this time.
 
-    @defen{backup_init_timeout, @code{timeout()}, @code{5_000}}
-
-      @emph{Unit}: ms.
-
-      Time that the backup coordinator waits for the backup request after it is started.
-      It stops when no request arrives.
-
 @node API Reference
 @chapter API Reference
 @include _anvl_build/anvl_texinfo/gen_src/erlang/default/classy/app.texi

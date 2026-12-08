@@ -708,9 +708,7 @@ backup(Dir, Tables) ->
   maybe
     true ?= is_list(Dir) orelse is_binary(Dir) orelse {error, {badarg, [Dir, Tables]}},
     true ?= is_list(Tables) orelse {error, {badarg, [Dir, Tables]}},
-    false ?= classy_backup_coordinator:is_active() andalso {error, backup_is_already_in_progress},
-    {ok, Coordinator} ?= classy_backup_coordinator:start(),
-    classy_backup_coordinator:backup(Coordinator, Dir, Tables)
+    classy_backup_coordinator:backup(Dir, Tables)
   end.
 
 %%--------------------------------------------------------------------------------
