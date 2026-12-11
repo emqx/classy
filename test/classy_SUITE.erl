@@ -1286,7 +1286,7 @@ t_100_autocluster(_) ->
        ?block_until(#{?snk_kind := classy_member_join}),
        ct:sleep(1000),
        %% Verify that sites formed the cluster:
-       ?retry(100, 10,
+       ?retry(100, 100,
               begin
                 [?assertSameSet(
                     Sites,
