@@ -45,6 +45,10 @@ Management of the local site and node.
 -include_lib("snabbkaffe/include/trace.hrl").
 -include("classy_internal.hrl").
 
+-ifdef(TEST).
+-include_lib("eunit/include/eunit.hrl").
+-endif.
+
 -compile({no_auto_import, [nodes/1]}).
 
 %%================================================================================
@@ -206,8 +210,7 @@ join_node(Node, Intent, ExpectedCluster) ->
     Node ->
       ok;
     _ ->
-      gen_server:call(
-        ?SERVER,
+      safe_call(
         #call_join{node = Node, intent = Intent, cluster = ExpectedCluster},
         infinity)
   end.
@@ -215,8 +218,7 @@ join_node(Node, Intent, ExpectedCluster) ->
 -doc false.
 -spec kick_site(classy:site(), _Intent) -> ok | {error, _}.
 kick_site(Site, Intent) ->
-  gen_server:call(
-    ?SERVER,
+  safe_call(
     #call_kick{site = Site, intent = Intent},
     infinity).
 
@@ -1470,3 +1472,26 @@ do_unlock_join(Pid, S = #s{join_locks = JLs0}) ->
 -spec join_lock_autoclean() -> pos_integer().
 join_lock_autoclean() ->
   application:get_env(classy, join_lock_autoclean, 300_000).
+
+safe_call(Call, Timeout) ->
+  try gen_server:call(?SERVER, Call, Timeout)
+  catch
+    exit:{noproc, _} ->
+      {error, local_node_is_not_ready}
+  end.
+
+%%================================================================================
+%% Unit tests
+%%================================================================================
+
+-ifdef(TEST).
+
+noproc_test() ->
+  ?assertEqual(
+     {error, local_node_is_not_ready},
+     classy:join_node('n1@somehost', join)),
+  ?assertEqual(
+     {error, local_node_is_not_ready},
+     classy:kick_site(<<"site">>, kick)).
+
+-endif.
