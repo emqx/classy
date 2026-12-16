@@ -210,9 +210,14 @@ t_v3_binary_options(_) ->
 t_v3_etcd(_) ->
   %% Use a unique prefix, so the keys left by the earlier runs do not
   %% interfere with the test:
-  Options = (options())#{prefix => unique_prefix()},
+  Prefix = unique_prefix(),
+  Options = (options())#{prefix => Prefix},
+  %% A second cluster's keys sort after ours, outside the discovery prefix.
+  OtherNode = 'other@127.0.0.1',
+  OtherKey = node_key(Prefix ++ "2", OtherNode),
   {ok, Pid} = classy_discovery_etcd:start_link(Options),
   try
+    {ok, _} = eetcd_kv:put(?CONN, OtherKey, atom_to_binary(OtherNode, utf8)),
     ok = classy_discovery_strategy:register(classy_discovery_etcd, Options),
     ?assertEqual({ok, [node()]}, classy_discovery_strategy:discover(classy_discovery_etcd, Options)),
     ok = classy_discovery_strategy:lock(classy_discovery_etcd, Options),
@@ -220,6 +225,7 @@ t_v3_etcd(_) ->
     ok = classy_discovery_strategy:unregister(classy_discovery_etcd, Options),
     ?assertEqual({ok, []}, classy_discovery_strategy:discover(classy_discovery_etcd, Options))
   after
+    _ = eetcd_kv:delete(?CONN, OtherKey),
     gen_server:stop(Pid)
   end.
 
@@ -274,7 +280,10 @@ node_key() ->
   node_key("emqxcl").
 
 node_key(Prefix) ->
-  Prefix ++ "/ekkacl/nodes/" ++ atom_to_list(node()).
+  node_key(Prefix, node()).
+
+node_key(Prefix, Node) ->
+  Prefix ++ "/ekkacl/nodes/" ++ atom_to_list(Node).
 
 node_path() ->
   "v2/keys/emqxcl/emqxcl/nodes/" ++ atom_to_list(node()).
@@ -373,7 +382,7 @@ expect_kv_get(NodesKey) ->
   ok = meck:expect(eetcd_kv, get,
                    fun(Ctx) ->
                        ?assertEqual(NodesKey, maps:get(key, Ctx)),
-                       ?assertEqual("\0", maps:get(range_end, Ctx)),
+                       ?assertEqual(eetcd:get_prefix_range_end(NodesKey), maps:get(range_end, Ctx)),
                        {ok, #{kvs => [#{key => node_key(), value => node_binary()}]}}
                    end).
 
