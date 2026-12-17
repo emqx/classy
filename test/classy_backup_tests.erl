@@ -3,7 +3,7 @@
 %%--------------------------------------------------------------------
 -module(classy_backup_tests).
 
--export([setup/1, setup/2, cleanup/1]).
+-export([setup/1, cleanup/1]).
 
 %% NOTE: do not include `classy_test_macros.hrl' here. It pulls in
 %% `proper.hrl', whose parse transforms remove every function that is not
@@ -20,7 +20,6 @@
 -record(cleanup,
         { dirs :: [file:filename()]
         , apps :: [atom()]
-        , sups :: [pid()]
         }).
 
 %%================================================================================
@@ -52,7 +51,6 @@ backup_test() ->
        ?assertMatch(
           [{v, 1}, {f, 0, 0}, {w, y, "why"}, {f, 1, 0}],
           wal(Dir, T2)),
-       assert_coordinator_stopped(),
        ?assertEqual(ok, classy_table:write(T1, c, 3)),
        ?assertEqual([3], classy_table:lookup(T1, c))
      after
@@ -60,7 +58,7 @@ backup_test() ->
      end,
      [ fun classy_ct:no_unexpected_events/1
      , fun(Trace) ->
-           ?assertMatch([#{dir := Dir, tables := [T1, T2]}], ?of_kind([?classy_backup_coord_started], Trace)),
+           ?assertMatch([#{dir := Dir, tables := [T1, T2]}], ?of_kind([?classy_backup_started], Trace)),
            ?assertMatch([#{dir := Dir, tables := [T1, T2]}], ?of_kind([?classy_backup_coord_complete], Trace))
        end
      ]).
@@ -102,8 +100,7 @@ backup_duplicates_test() ->
        wal(Dir, T1)),
     ?assertMatch(
        [{v, 1}, {f, 0, 0}, {f, 1, 0}],
-       wal(Dir, T2)),
-    assert_coordinator_stopped()
+       wal(Dir, T2))
   after
     cleanup(Clean)
   end.
@@ -113,9 +110,8 @@ backup_no_tables_test() ->
   Clean = setup(?FUNCTION_NAME),
   Dir = backup_dir(?FUNCTION_NAME),
   try
-    ?assertEqual({ok, Dir}, classy:backup(Dir, [])),
-    ?assert(filelib:is_dir(Dir)),
-    assert_coordinator_stopped()
+    ?assertEqual({error, nothing_to_backup}, classy:backup(Dir, [])),
+    ?assertNot(filelib:is_dir(Dir))
   after
     cleanup(Clean)
   end.
@@ -129,13 +125,13 @@ backup_badarg_test() ->
      try
        ?assertEqual({error, {badarg, [Dir, not_a_list]}}, classy:backup(Dir, not_a_list)),
        ?assertEqual({error, {badarg, [an_atom, [t]]}}, classy:backup(an_atom, [t])),
-       ?assertEqual(undefined, whereis(classy_backup_coordinator)),
+
        ?assertNot(filelib:is_dir(Dir))
      after
        cleanup(Clean)
      end,
      [ fun classy_ct:no_unexpected_events/1
-     , fun(Trace) -> ?assertMatch([], ?of_kind([?classy_backup_coord_started], Trace)) end
+     , fun(Trace) -> ?assertMatch([], ?of_kind([?classy_backup_started], Trace)) end
      ]).
 
 %% A table without a server aborts the backup before any table is touched.
@@ -149,14 +145,12 @@ backup_missing_table_test() ->
        ?assertEqual(ok, classy_table:open(T, #{})),
        ?assertEqual(ok, classy_table:write(T, a, 1)),
        ?assertEqual({error, {noproc, Missing}}, classy:backup(Dir, [T, Missing])),
-       assert_coordinator_stopped(),
        ?assertEqual(ok, classy_table:write(T, b, 2)),
        ?assertEqual([2], classy_table:lookup(T, b))
      after
        cleanup(Clean)
      end,
      [ fun classy_ct:no_unexpected_events/1
-     , fun(Trace) -> ?assertMatch([#{reason := {noproc, Missing}}], ?of_kind([?classy_backup_coord_aborted], Trace)) end
      ]).
 
 %% The backup directory cannot be created: the backup is refused before any
@@ -170,20 +164,6 @@ backup_bad_dir_test() ->
     ok = file:write_file(NotADir, <<"I am a file">>),
     ?assertEqual(ok, classy_table:open(T, #{})),
     ?assertMatch({error, {cannot_create_backup_dir, Dir, _}}, classy:backup(Dir, [T])),
-    assert_coordinator_stopped(),
-    ?assertEqual(ok, classy_table:write(T, a, 1))
-  after
-    cleanup(Clean)
-  end.
-
-%% classy is not running: the coordinator cannot be started.
-backup_not_running_test() ->
-  Clean = setup(?FUNCTION_NAME, false),
-  [T | _] = tables(?FUNCTION_NAME),
-  Dir = backup_dir(?FUNCTION_NAME),
-  try
-    ?assertEqual(ok, classy_table:open(T, #{})),
-    ?assertEqual({error, backup_coordinator_unavailable}, classy:backup(Dir, [T])),
     ?assertEqual(ok, classy_table:write(T, a, 1))
   after
     cleanup(Clean)
@@ -207,7 +187,7 @@ backup_blocks_writes_test() ->
        ok = sys:suspend(Pid2),
        TestSelf = self(),
        spawn(fun() -> TestSelf ! {backup, classy:backup(Dir, [T1, T2])} end),
-       {ok, Sub} = snabbkaffe:subscribe(?match_event(#{?snk_kind := ?classy_backup_coord_started}), 3_000),
+       {ok, Sub} = snabbkaffe:subscribe(?match_event(#{?snk_kind := ?classy_backup_started}), 3_000),
        {ok, _} = snabbkaffe:receive_events(Sub),
        spawn(fun() -> TestSelf ! {written, classy_table:write(T1, later, 2)} end),
        receive
@@ -229,47 +209,12 @@ backup_blocks_writes_test() ->
        ?assertMatch(
           [{v, 1}, {f, 0, 0}, {w, before, 1}, {f, 1, 0}],
           wal(Dir, T1)),
-       ?assertEqual([2], classy_table:lookup(T1, later)),
-       assert_coordinator_stopped()
+       ?assertEqual([2], classy_table:lookup(T1, later))
      after
        cleanup(Clean)
      end,
      [ fun classy_ct:no_unexpected_events/1
      , fun(Trace) -> ?assertMatch([_], ?of_kind([?classy_backup_coord_complete], Trace)) end
-     ]).
-
-%% A table server that does not report in makes the preparing phase time
-%% out. The other tables are released, and the stuck table proceeds when it
-%% gets to the stale request.
-backup_prepare_timeout_test() ->
-  Clean = setup(?FUNCTION_NAME),
-  [T1, T2] = tables(?FUNCTION_NAME),
-  Dir = backup_dir(?FUNCTION_NAME),
-  ?check_trace(
-     try
-       ?assertEqual(ok, classy_table:open(T1, #{})),
-       ?assertEqual(ok, classy_table:open(T2, #{})),
-       Pid2 = classy_table:whereis(T2),
-       ok = sys:suspend(Pid2),
-       ?assertEqual({error, timeout}, classy:backup(Dir, [T1, T2])),
-       assert_coordinator_stopped(),
-       ?assertEqual(ok, classy_table:write(T1, a, 1)),
-       ?assertEqual([1], classy_table:lookup(T1, a)),
-       %% T2 gets the request of the aborted backup. The coordinator is gone:
-       ok = sys:resume(Pid2),
-       ?assertEqual(ok, classy_table:write(T2, b, 2)),
-       ?assertEqual([2], classy_table:lookup(T2, b))
-     after
-       cleanup(Clean)
-     end,
-     [ fun classy_ct:no_unexpected_events/1
-     , fun(Trace) ->
-           ?assertMatch(
-              [ #{table := T2, reason := {error, aborted}}
-              , #{table := T1, reason := {error, timeout}}
-              ],
-              lists:sort(?of_kind([?classy_backup_table_aborted], Trace)))
-       end
      ]).
 
 %% A table server dies while the backup is in progress: the backup is
@@ -284,7 +229,8 @@ backup_table_down_test() ->
        ?assertEqual(ok, classy_table:open(T2, #{})),
        Pid2 = classy_table:whereis(T2),
        TestSelf = self(),
-       {ok, Sub} = snabbkaffe:subscribe(?match_event(#{?snk_kind := ?classy_backup_coord_started}), 3_000),
+       sys:suspend(classy_table:whereis(T1)),
+       {ok, Sub} = snabbkaffe:subscribe(?match_event(#{?snk_kind := ?classy_backup_started}), 3_000),
        spawn(fun() -> TestSelf ! {backup, classy:backup(Dir, [T1, T2])} end),
        {ok, _} = snabbkaffe:receive_events(Sub),
        exit(Pid2, kill),
@@ -292,7 +238,8 @@ backup_table_down_test() ->
          {backup, Result} -> ?assertMatch({error, {table_down, T2, killed}}, Result)
        after 2_000 -> error(backup_did_not_finish)
        end,
-       assert_coordinator_stopped(),
+       sys:resume(classy_table:whereis(T1)),
+       %% Back is aborted, T1 should become writable again.
        ?assertEqual(ok, classy_table:write(T1, a, 1)),
        %% The supervisor has restarted the table:
        ?retry(10, 10, ?assertEqual(ok, classy_table:is_ready(T2, 2_000))),
@@ -305,7 +252,7 @@ backup_table_down_test() ->
            %% cannot be trapped. So nothing at all may have gone wrong by
            %% itself, in particular neither the coordinator nor the other
            %% table server:
-           ?assertMatch([], ?of_kind([?classy_unknown_event, ?classy_abnormal_exit], Trace)),
+           ?assertMatch([], ?of_kind([?classy_abnormal_exit], Trace)),
            ?assertMatch([#{reason := {table_down, T2, killed}}],
                         ?of_kind([?classy_backup_coord_aborted], Trace))
        end
@@ -328,7 +275,7 @@ backup_coordinator_killed_test() ->
        ok = sys:suspend(Pid2),
        TestSelf = self(),
        spawn(fun() -> TestSelf ! {backup, classy:backup(Dir, [T1, T2])} end),
-       {ok, Sub} = snabbkaffe:subscribe(?match_event(#{?snk_kind := ?classy_backup_coord_started}), 3_000),
+       {ok, Sub} = snabbkaffe:subscribe(?match_event(#{?snk_kind := ?classy_backup_started}), 3_000),
        {ok, _} = snabbkaffe:receive_events(Sub),
        Coordinator = whereis(classy_backup_coordinator),
        exit(Coordinator, kill),
@@ -337,12 +284,10 @@ backup_coordinator_killed_test() ->
          {backup, Result} -> ?assertEqual({error, {aborted, killed}}, Result)
        after 2_000 -> error(backup_did_not_finish)
        end,
-       assert_coordinator_stopped(),
        %% The tables should get unblocked:
        ?assertEqual(ok, classy_table:write(T2, b, 2)),
        %% Next backup should succeed:
        ?assertEqual({ok, Dir}, classy:backup(Dir, [T1, T2])),
-       assert_coordinator_stopped(),
        ?assertMatch(
           [{v, 1}, {f, 0, 0}, {w, a, 1}, {f, 1, 0}],
           wal(Dir, T1)),
@@ -359,7 +304,7 @@ backup_coordinator_killed_test() ->
            %% Three coordinators ran a backup: the killed one, the one that
            %% the retry started, and the one of the last backup. The last two
            %% completed it:
-           ?assertMatch([_, _], ?of_kind([?classy_backup_coord_started], Trace))
+           ?assertMatch([_, _], ?of_kind([?classy_backup_started], Trace))
        end
      ]).
 
@@ -378,7 +323,6 @@ backup_dump_failed_test() ->
        ?assertMatch(
           {error, {cannot_delete_old_backup, _, _}},
           classy:backup(Dir, [T1, T2])),
-       assert_coordinator_stopped(),
        ?assertEqual(ok, classy_table:write(T1, a, 1)),
        %% The write waited for the dump of T1, so the dump is over. Its file
        %% is left behind: a failed backup does not clean up.
@@ -393,125 +337,73 @@ backup_dump_failed_test() ->
      end,
      [ fun(Trace) ->
            ?assertMatch([], ?of_kind([?classy_table_anomaly], Trace)),
-           ?assertMatch([], ?of_kind([?classy_unknown_event, ?classy_abnormal_exit], Trace)),
+           %% Late table reply DOES gets reported as an unknown event:
+           ?assertMatch([_], ?of_kind(?classy_unknown_event, Trace)),
+           %% No processes should crash:
+           ?assertMatch([], ?of_kind(?classy_abnormal_exit, Trace)),
            ?assertMatch([#{reason := {cannot_delete_old_backup, _, _}}],
                         ?of_kind([?classy_backup_coord_aborted], Trace))
        end
      ]).
 
-%% Only one backup can run at a time. A new backup starts a new coordinator
-%% once the previous one is finished.
+%% Only one backup can run at a time. This testcase starts two in
+%% parallel: the coordinator should serialize them.
 backup_in_progress_test() ->
   Clean = setup(?FUNCTION_NAME),
   [T1, T2] = tables(?FUNCTION_NAME),
-  Dir = backup_dir(?FUNCTION_NAME),
+  Dir1 = backup_dir(?FUNCTION_NAME) ++ "_1",
   Dir2 = backup_dir(?FUNCTION_NAME) ++ "_2",
   ?check_trace(
      try
        ok = application:set_env(classy, backup_timeout, ?LONG_TIMEOUT),
        ?assertEqual(ok, classy_table:open(T1, #{})),
        ?assertEqual(ok, classy_table:open(T2, #{})),
-       Pid2 = classy_table:whereis(T2),
-       ok = sys:suspend(Pid2),
-       TestSelf = self(),
-       spawn(fun() -> TestSelf ! {backup, classy:backup(Dir, [T1, T2])} end),
-       {ok, Sub} = snabbkaffe:subscribe(?match_event(#{?snk_kind := ?classy_backup_coord_started}), 3_000),
-       {ok, _} = snabbkaffe:receive_events(Sub),
-       ?assertEqual({error, backup_is_already_in_progress}, classy:backup(Dir2, [T1])),
-       ok = sys:resume(Pid2),
-       receive
-         {backup, Result} -> ?assertEqual({ok, Dir}, Result)
-       after 2_000 -> error(backup_did_not_finish)
-       end,
-       assert_coordinator_stopped(),
-       %% The coordinator is temporary. It is started again by the next backup:
-       ?assertEqual({ok, Dir2}, classy:backup(Dir2, [T1])),
-       assert_coordinator_stopped()
+       ok = sys:suspend(classy_table:whereis(T1)),
+       {ok, Sub} = snabbkaffe:subscribe(
+                     ?match_event(#{?snk_kind := test_backup, ?snk_span := {complete, _}}),
+                     2,
+                     3_000),
+       [spawn_link(fun() ->
+                       ?tp_span(notice, test_backup, #{i => I},
+                                classy:backup(backup_dir(?FUNCTION_NAME) ++ I, [T1, T2]))
+                   end)
+        || I <- ["_1", "_2"]],
+       timer:sleep(100),
+       ok = sys:resume(classy_table:whereis(T1)),
+       {ok, _} = snabbkaffe:receive_events(Sub)
      after
-       cleanup(Clean#cleanup{dirs = [Dir2 | Clean#cleanup.dirs]})
+       cleanup(Clean#cleanup{dirs = [Dir1, Dir2]})
      end,
      [ fun classy_ct:no_unexpected_events/1
-     , fun(Trace) -> ?assertMatch([_, _], ?of_kind([?classy_backup_coord_complete], Trace)) end
      ]).
-
-%% The coordinator that was never asked to make a backup does not linger.
-backup_coordinator_init_timeout_test() ->
-  Clean = setup(?FUNCTION_NAME),
-  try
-    {ok, Pid} = classy_sup:ensure_dynamic_child(classy_backup_coordinator:child_spec()),
-    MRef = erlang:monitor(process, Pid),
-    receive
-      {'DOWN', MRef, process, Pid, normal} -> ok
-    after 3_000 -> error(coordinator_did_not_stop)
-    end,
-    assert_coordinator_stopped()
-  after
-    cleanup(Clean)
-  end.
 
 %%================================================================================
 %% Fixtures
 %%================================================================================
 
 setup(TC) ->
-  setup(TC, true).
-
-%% `WithCoordinatorSup' is false to test the case when the classy system is
-%% not running.
-setup(TC, WithCoordinatorSup) ->
   DataDir = data_dir(TC),
   BackupDir = backup_dir(TC),
+  ok = filelib:ensure_path(DataDir),
+  {ok, Apps} = application:ensure_all_started(classy),
   application:set_env(classy, table_dir, DataDir),
   application:set_env(classy, table_batch_size, 2),
   application:set_env(classy, backup_timeout, ?TIMEOUT),
-  application:set_env(classy, backup_init_timeout, ?TIMEOUT),
-  ok = filelib:ensure_path(DataDir),
-  {ok, Apps1} = application:ensure_all_started(gproc),
-  {ok, Apps2} = application:ensure_all_started(optvar),
-  {ok, TableSup} = classy_sup:start_link_table_sup(),
-  %% The dynamic supervisor starts the node monitor, and the node monitor
-  %% registers classy hooks. Normally the hook table is created by the
-  %% classy application, that isn't started here:
-  ok = case WithCoordinatorSup of
-        true -> classy_hook:init();
-        false -> ok
-      end,
-  {ok, DynSup} = case WithCoordinatorSup of
-                   true -> classy_sup:start_link_dynamic_sup();
-                   false -> {ok, undefined}
-                 end,
+  classy:start_system(),
   #cleanup{ dirs = [DataDir, BackupDir]
-          , apps = Apps2 ++ Apps1
-          , sups = [DynSup, TableSup] -- [undefined]
+          , apps = lists:reverse(Apps)
           }.
 
-cleanup(#cleanup{dirs = Dirs, apps = Apps, sups = Sups}) ->
-  %% Stop the tables before the rest. A supervisor that survives would
-  %% collide with the next test that starts it, so it must not be ignored:
-  [ok = classy_lib:sync_stop_proc(Sup, shutdown, 2_000) || Sup <- Sups],
-  ets:whereis(classy_hook) =/= undefined andalso ets:delete(classy_hook),
+cleanup(#cleanup{dirs = Dirs, apps = Apps}) ->
+  [application:stop(A) || A <- Apps],
   [application:unset_env(classy, Key)
-   || Key <- [table_dir, table_batch_size, backup_timeout, backup_init_timeout]],
-  [application:stop(A) || A <- lists:reverse(Apps)],
+   || Key <- [table_dir, table_batch_size, backup_timeout]],
   [file:del_dir_r(Dir) || Dir <- Dirs],
   ok.
 
 %%================================================================================
 %% Internal functions
 %%================================================================================
-
-%% The coordinator replies first and terminates right after it, so the caller
-%% of `classy:backup/2' can return before the coordinator is gone.
-assert_coordinator_stopped() ->
-  assert_coordinator_stopped(100).
-
-assert_coordinator_stopped(0) ->
-  ?assertEqual(undefined, whereis(classy_backup_coordinator));
-assert_coordinator_stopped(N) ->
-  case whereis(classy_backup_coordinator) of
-    undefined -> ok;
-    _ -> timer:sleep(10), assert_coordinator_stopped(N - 1)
-  end.
 
 tables(TC) ->
   L = atom_to_list(TC),

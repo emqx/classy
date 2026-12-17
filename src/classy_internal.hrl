@@ -81,7 +81,7 @@
 -define(classy_vote_coord_early_abort, classy_vote_coord_early_abort).
 -define(classy_vote_coord_flow_complete, classy_vote_coord_flow_complete).
 
--define(classy_backup_coord_started, classy_backup_coord_started).
+-define(classy_backup_started, classy_backup_started).
 -define(classy_backup_coord_complete, classy_backup_coord_complete).
 -define(classy_backup_coord_aborted, classy_backup_coord_aborted).
 -define(classy_backup_table_aborted, classy_backup_table_aborted).
